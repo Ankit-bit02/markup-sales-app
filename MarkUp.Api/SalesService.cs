@@ -362,6 +362,53 @@ public sealed class SalesService
         });
     }
 
+
+    /// <summary>The salesperson's own orders of one day, newest first, with the WhatsApp text for sharing.</summary>
+    public async Task<List<MyOrder>> MyOrdersAsync(string userId, DateOnly date)
+    {
+        var m = await _masters.LoadAsync();
+        if (!m.Users.TryGetValue(userId, out var user)) throw AppException.NotFound("User not found.");
+
+        var orders = (await _store.GetAllAsync<Order>())
+            .Where(o => o.UserId == userId && o.Date == date)
+            .OrderByDescending(o => o.Time, StringComparer.Ordinal)
+            .ThenByDescending(o => o.OrderNo, StringComparer.Ordinal)
+            .ToList();
+        var ids = orders.Select(o => o.Id).ToHashSet();
+        var items = (await _store.GetAllAsync<OrderItem>()).Where(i => ids.Contains(i.OrderId)).ToLookup(i => i.OrderId);
+        var visitIds = orders.Select(o => o.VisitId).ToHashSet();
+        var visits = (await _store.GetAllAsync<Visit>()).Where(v => visitIds.Contains(v.Id)).ToDictionary(v => v.Id);
+
+        var list = new List<MyOrder>();
+        foreach (var o in orders)
+        {
+            m.Parties.TryGetValue(o.PartyId, out var party);
+            m.Beats.TryGetValue(o.BeatId, out var beat);
+            var lines = items[o.Id].ToList();
+            var text = "";
+            if (party != null && beat != null && visits.TryGetValue(o.VisitId, out var visit))
+                text = BuildResult(visit, o, party, user, beat, m, lines.Where(i => i.Qty > 0).ToList(), true).WhatsAppText;
+
+            list.Add(new MyOrder
+            {
+                OrderId = o.Id,
+                OrderNo = o.OrderNo,
+                Date = o.Date,
+                Time = o.Time,
+                PartyName = party?.Name ?? "",
+                BeatName = beat?.Name ?? "",
+                Status = o.Status,
+                ItemCount = lines.Count,
+                TotalValue = o.TotalValue,
+                OrderedValue = o.OrderedValue > 0 ? o.OrderedValue : o.TotalValue,
+                BillEdited = o.BillEdited,
+                CancelReason = o.CancelReason,
+                WhatsAppText = text
+            });
+        }
+        return list;
+    }
+
     private async Task<List<OrderItem>> ItemsFor(Order? order)
     {
         if (order == null) return new List<OrderItem>();
@@ -441,6 +488,11 @@ public sealed class SalesController : ControllerBase
     [HttpPost("attendance")]
     public async Task<ActionResult<AttendanceResult>> Attendance([FromBody] AttendanceRequest req) =>
         Ok(await _sales.MarkAttendanceAsync(User.UserId(), req));
+
+    /// <summary>GET /api/sales/orders?date=yyyy-MM-dd: the salesperson's own orders of the day (default today).</summary>
+    [HttpGet("orders")]
+    public async Task<ActionResult<List<MyOrder>>> MyOrders([FromQuery] DateOnly? date, [FromServices] AppClock clock) =>
+        Ok(await _sales.MyOrdersAsync(User.UserId(), date ?? clock.Today));
 
     [HttpPost("visits")]
     public async Task<ActionResult<VisitResult>> Visit([FromBody] VisitRequest req) =>

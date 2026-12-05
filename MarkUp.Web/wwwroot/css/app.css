@@ -2688,3 +2688,22 @@ a.track-badge {
         gap: 6px;
         flex-wrap: wrap;
     }
+
+/* ---------------- Pager ---------------- */
+.pager {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 12px 18px;
+    border-top: 1px solid var(--border);
+}
+
+    .pager .btn {
+        min-width: 34px;
+        justify-content: center;
+    }
+
+    .pager .muted {
+        margin-left: auto;
+    }

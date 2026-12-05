@@ -193,20 +193,6 @@
         </div>
     }
 
-    @* ---------------- Orders ready to share ---------------- *@
-    @foreach (var r in results.Where(r => r.Productive))
-    {
-        <div class="card share-card" @key="r.VisitId">
-            <span class="status-icon ok"><Icon Name="check-circle" Class="lg" /></span>
-            <div class="share-text">
-                <b>Order @r.OrderNo saved</b>
-                <span>@r.PartyName &middot; NPR @Fmt.Money(r.TotalValue)</span>
-            </div>
-            <button class="btn btn-whatsapp" @onclick="() => ShareAsync(r)"><Icon Name="message" /> Share on WhatsApp</button>
-            <button class="btn btn-ghost btn-sm" @onclick="() => DismissAsync(r)">Done</button>
-        </div>
-    }
-
     @* ---------------- Records waiting to send ---------------- *@
     @if (queue.Count > 0)
     {
@@ -474,6 +460,94 @@
     {
         <div class="card"><div class="loading"><span class="spinner"></span> Loading your beats and products...</div></div>
     }
+
+    @* ---------------- Today's orders (10 per page) ---------------- *@
+    <div class="card">
+        <div class="card-header">
+            <h2><Icon Name="receipt" /> Today's orders</h2>
+            @if (myOrders != null)
+            {
+                <span class="count">@myOrders.Count</span>
+                <span class="muted small">NPR @Fmt.Money(myOrders.Where(o => o.Status != OrderStatus.Cancelled).Sum(o => o.TotalValue))</span>
+            }
+            <span class="spacer"></span>
+            <button class="btn btn-ghost btn-sm" disabled="@ordersLoading" @onclick="LoadOrdersAsync">
+                @if (ordersLoading)
+                {
+                    <span class="spinner"></span>
+                }
+                else
+                {
+                    <Icon Name="refresh" Class="sm" />
+                }
+                <span>Refresh</span>
+            </button>
+        </div>
+        @if (ordersOffline)
+        {
+            <div class="card-body" style="padding-bottom:0">
+                <Alert Kind="warning" Class="compact">Offline: showing the list saved on this phone. Orders saved offline appear here once they are sent.</Alert>
+            </div>
+        }
+        @if (myOrders == null)
+        {
+            <div class="loading"><span class="spinner"></span> Loading orders...</div>
+        }
+        else if (myOrders.Count == 0)
+        {
+            <EmptyState IconName="receipt" Title="No orders yet today" Text="Orders you save appear here, newest first." />
+        }
+        else
+        {
+            <div class="dl-list">
+                @foreach (var o in PagedOrders)
+                {
+                    <div class="dl-item" @key="o.OrderId">
+                        <div class="dl-main">
+                            <b>@o.PartyName</b>
+                            <div class="dl-sub">
+                                @o.OrderNo · @o.Time
+                                @if (!string.IsNullOrEmpty(o.BeatName))
+                                {
+                                    <text> · @o.BeatName</text>
+                                }
+                                · @o.ItemCount item(s)
+                            </div>
+                            @if (o.Status == OrderStatus.Cancelled && !string.IsNullOrEmpty(o.CancelReason))
+                            {
+                                <div class="dl-sub">Cancelled: @o.CancelReason</div>
+                            }
+                            @if (o.BillEdited)
+                            {
+                                <div class="dl-sub">Ordered NPR @Fmt.Money(o.OrderedValue), billed less</div>
+                            }
+                        </div>
+                        <span class="badge @o.Status">@OrderStatusLabel(o.Status)</span>
+                        <div class="dl-value">NPR @Fmt.Money(o.TotalValue)</div>
+                        <div class="dl-actions">
+                            @if (!string.IsNullOrEmpty(o.WhatsAppText) && o.Status != OrderStatus.Cancelled)
+                            {
+                                <button class="btn btn-whatsapp btn-sm" @onclick="() => ShareOrderAsync(o)"><Icon Name="message" Class="sm" /> Share</button>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+            @if (PageCount > 1)
+            {
+                <div class="pager">
+                    <button class="btn btn-sm" disabled="@(ordersPage == 1)" @onclick="() => GoToPage(ordersPage - 1)"><Icon Name="chevron-left" Class="sm" /></button>
+                    @for (var pg = 1; pg <= PageCount; pg++)
+                    {
+                        var n = pg;
+                        <button class='btn btn-sm @(n == ordersPage ? "btn-primary" : "")' @onclick="() => GoToPage(n)">@n</button>
+                    }
+                    <button class="btn btn-sm" disabled="@(ordersPage == PageCount)" @onclick="() => GoToPage(ordersPage + 1)"><Icon Name="chevron-right" Class="sm" /></button>
+                    <span class="muted small">@PageFrom–@PageTo of @myOrders.Count</span>
+                </div>
+            }
+        }
+    </div>
 </RoleGuard>
 
 @code {
@@ -506,6 +580,20 @@
 
     private List<QueuedRecord> queue = new();
     private List<VisitResult> results = new();
+
+    // Today's orders list at the bottom, 10 per page.
+    private const int OrdersPerPage = 10;
+    private List<MyOrder>? myOrders;
+    private bool ordersLoading;
+    private bool ordersOffline;
+    private int ordersPage = 1;
+    private int lastQueueCount;
+
+    private string OrdersCacheKey => $"mk_myorders_{Auth.UserId}";
+    private int PageCount => myOrders == null || myOrders.Count == 0 ? 1 : (myOrders.Count + OrdersPerPage - 1) / OrdersPerPage;
+    private IEnumerable<MyOrder> PagedOrders => (myOrders ?? new List<MyOrder>()).Skip((ordersPage - 1) * OrdersPerPage).Take(OrdersPerPage);
+    private int PageFrom => (ordersPage - 1) * OrdersPerPage + 1;
+    private int PageTo => Math.Min(ordersPage * OrdersPerPage, myOrders?.Count ?? 0);
 
     private string SubtitleText => boot == null
         ? "Record each shop visit and order."
@@ -577,9 +665,57 @@
         await Tracking.ResumeAsync();
         await LoadBootAsync();
         await RefreshQueueAsync();
+        lastQueueCount = queue.Count;
         await EnsureAttendanceAsync();
+        await LoadOrdersAsync();
         _ = SyncNowAsync();
     }
+
+    // ------------------------------------------------------------------ Today's orders list
+
+    private async Task LoadOrdersAsync()
+    {
+        ordersLoading = true;
+        try
+        {
+            myOrders = await Api.GetAsync<List<MyOrder>>("api/sales/orders");
+            ordersOffline = false;
+            await Browser.SetJsonAsync(OrdersCacheKey, myOrders);
+        }
+        catch (ApiException ex) when (ex.IsTransient)
+        {
+            var cached = await Browser.GetJsonAsync<List<MyOrder>>(OrdersCacheKey);
+            myOrders = cached?.Where(o => o.Date == Fmt.Today()).ToList() ?? new List<MyOrder>();
+            ordersOffline = true;
+        }
+        catch (ApiException ex)
+        {
+            myOrders ??= new List<MyOrder>();
+            Toast.Error(ex.Message, "Could not load today's orders");
+        }
+        finally
+        {
+            ordersLoading = false;
+            if (ordersPage > PageCount) ordersPage = PageCount;
+        }
+    }
+
+    private void GoToPage(int page)
+    {
+        if (page >= 1 && page <= PageCount) ordersPage = page;
+    }
+
+    private async Task ShareOrderAsync(MyOrder o)
+    {
+        await Browser.OpenUrlAsync("https://wa.me/?text=" + Uri.EscapeDataString(o.WhatsAppText));
+    }
+
+    private static string OrderStatusLabel(string status) => status switch
+    {
+        OrderStatus.Billed => "Billed",
+        OrderStatus.Cancelled => "Cancelled",
+        _ => "Pending"
+    };
 
     private async Task LoadBootAsync()
     {
@@ -763,13 +899,16 @@
             lines.Clear();
             reason = "";
             partyId = "";
+            lastQueueCount = (await Sync.GetQueueAsync()).Count;
             StateHasChanged();
 
             await SyncNowAsync();
             var sent = (await Sync.GetQueueAsync()).All(q => q.Id != req.Id);
             if (sent)
             {
-                if (req.Items.Count > 0) Toast.Success($"Order for {party?.Name} saved. Share it on WhatsApp.", "Order saved");
+                ordersPage = 1;
+                await LoadOrdersAsync();
+                if (req.Items.Count > 0) Toast.Success($"Order for {party?.Name} saved. Share it from Today's orders below.", "Order saved");
                 else Toast.Success($"Visit to {party?.Name} saved.", "Visit saved");
             }
             else
@@ -815,22 +954,18 @@
         Toast.Info("Record removed.");
     }
 
-    private async Task ShareAsync(VisitResult r)
-    {
-        await Browser.OpenUrlAsync("https://wa.me/?text=" + Uri.EscapeDataString(r.WhatsAppText));
-    }
-
-    private async Task DismissAsync(VisitResult r)
-    {
-        await Sync.MarkSharedAsync(r.VisitId);
-        await RefreshQueueAsync();
-    }
-
     private void OnSyncChanged()
     {
         _ = InvokeAsync(async () =>
         {
             await RefreshQueueAsync();
+            // Records were sent: new orders are now on the server, so refresh the list (back to page 1).
+            if (queue.Count < lastQueueCount && !Sync.IsSyncing)
+            {
+                ordersPage = 1;
+                await LoadOrdersAsync();
+            }
+            if (!Sync.IsSyncing) lastQueueCount = queue.Count;
             StateHasChanged();
         });
     }

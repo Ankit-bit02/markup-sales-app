@@ -222,6 +222,27 @@ public class VisitResult
     public bool AlreadySynced { get; set; }
 }
 
+
+/// <summary>One of the salesperson's own orders, for the list on the Market Visit screen.</summary>
+public class MyOrder
+{
+    public string OrderId { get; set; } = "";
+    public string OrderNo { get; set; } = "";
+    public DateOnly Date { get; set; }
+    public string Time { get; set; } = "";
+    public string PartyName { get; set; } = "";
+    public string BeatName { get; set; } = "";
+    public string Status { get; set; } = "";
+    public int ItemCount { get; set; }
+
+    /// <summary>Order value; after billing, the billed value.</summary>
+    public decimal TotalValue { get; set; }
+    public decimal OrderedValue { get; set; }
+    public bool BillEdited { get; set; }
+    public string CancelReason { get; set; } = "";
+    public string WhatsAppText { get; set; } = "";
+}
+
 // ---------------------------------------------------------------- Billing
 
 public class OrderItemView
