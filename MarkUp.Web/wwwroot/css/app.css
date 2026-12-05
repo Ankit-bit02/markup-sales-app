@@ -2785,3 +2785,59 @@ a.track-badge {
     .pager .muted {
         margin-left: auto;
     }
+
+
+.field .hint.warn {
+    color: var(--warning);
+    font-weight: 600;
+}
+
+/* ---------------- Beat days & party picker ---------------- */
+.day-picker {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+    .day-picker .chip {
+        min-width: 52px;
+        justify-content: center;
+    }
+
+.day-badge {
+    margin: 1px 3px 1px 0;
+}
+
+.pick-list {
+    max-height: 260px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.pick-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    font-size: .9rem;
+}
+
+    .pick-row:last-child {
+        border-bottom: 0;
+    }
+
+    .pick-row:hover {
+        background: var(--surface-2);
+    }
+
+    .pick-row .pick-name {
+        font-weight: 600;
+    }
+
+    .pick-row .muted {
+        margin-left: auto;
+        text-align: right;
+    }

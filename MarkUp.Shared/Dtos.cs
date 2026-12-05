@@ -301,7 +301,20 @@ public class OrderView
     public List<OrderItemView> Items { get; set; } = new();
 }
 
+/// <summary>Admin moves shops into a beat (from the Beats page).</summary>
+public class PartyMoveRequest
+{
+    [Required, MinLength(1, ErrorMessage = "Select at least one party.")]
+    public List<string> PartyIds { get; set; } = new();
 
+    [Required(ErrorMessage = "Select the beat.")]
+    public string BeatId { get; set; } = "";
+}
+
+public class PartyMoveResult
+{
+    public int Moved { get; set; }
+}
 public class BillLineRequest
 {
     [Required, StringLength(64)]

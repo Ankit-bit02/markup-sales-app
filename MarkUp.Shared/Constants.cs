@@ -121,3 +121,45 @@ public static class Geo
             : null;
     }
 }
+
+
+/// <summary>Week days a beat is visited (stored as "Sunday,Thursday"; empty = any day).</summary>
+public static class BeatDays
+{
+    /// <summary>Nepal week order: Sunday first.</summary>
+    public static readonly DayOfWeek[] Week =
+    {
+        DayOfWeek.Sunday, DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday,
+        DayOfWeek.Thursday, DayOfWeek.Friday, DayOfWeek.Saturday
+    };
+
+    public static List<DayOfWeek> Parse(string? text)
+    {
+        var set = new HashSet<DayOfWeek>();
+        foreach (var part in (text ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (Enum.TryParse<DayOfWeek>(part, true, out var d) && Enum.IsDefined(d)) set.Add(d);
+        }
+        return Week.Where(set.Contains).ToList();
+    }
+
+    /// <summary>Canonical text in week order, e.g. "Sunday,Thursday".</summary>
+    public static string Format(IEnumerable<DayOfWeek> days) =>
+        string.Join(",", Week.Where(days.Contains).Select(d => d.ToString()));
+
+    /// <summary>True when the beat is visited on this day (a beat with no days set is visited any day).</summary>
+    public static bool IsOn(string? text, DayOfWeek day)
+    {
+        var days = Parse(text);
+        return days.Count == 0 || days.Contains(day);
+    }
+
+    public static string Short(DayOfWeek d) => d.ToString()[..3];
+
+    /// <summary>"Sun, Thu", or "Every day" when none is set.</summary>
+    public static string Label(string? text)
+    {
+        var days = Parse(text);
+        return days.Count == 0 ? "Every day" : string.Join(", ", days.Select(Short));
+    }
+}

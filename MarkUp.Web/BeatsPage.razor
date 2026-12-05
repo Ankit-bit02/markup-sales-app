@@ -1,11 +1,12 @@
 @page "/admin/beats"
 @inject ApiClient Api
 @inject AuthSession Auth
+@inject ToastService Toast
 
 <PageTitle>Beats - MARK_UP</PageTitle>
 
 <RoleGuard Allow="@Roles.Admin">
-    <PageHeader Title="Beats" Subtitle="Routes or areas of shops. Each beat is fixed to one salesperson of its dealer." IconName="route" />
+    <PageHeader Title="Beats" Subtitle="Routes or areas of shops, the week days they are visited, and their shops. Each beat is fixed to one salesperson of its dealer." IconName="route" />
 
     <Alert Kind="error" Message="@error" />
     @if (loaded && dealers.Count(d => d.IsActive) == 0)
@@ -19,24 +20,55 @@
 
     <MasterList TItem="Beat" Title="All beats" ItemName="beat" ItemNamePlural="beats" IconName="route"
                 ApiPath="api/masters/beats"
-                SearchText='@(b => $"{b.Name} {DealerName(b.DealerId)} {UserName(b.AssignedUserId)}")'
-                Sort="@(l => l.OrderBy(b => DealerName(b.DealerId)).ThenBy(b => b.Name))">
+                SearchText='@(b => $"{b.Name} {DealerName(b.DealerId)} {UserName(b.AssignedUserId)} {BeatDays.Label(b.VisitDays)}")'
+                Sort="@(l => l.OrderBy(b => DealerName(b.DealerId)).ThenBy(b => FirstDay(b)).ThenBy(b => b.Name))"
+                OnLoaded="OnBeatsLoaded">
         <HeaderCells>
             <th>Beat</th>
+            <th>Visit days</th>
             <th>Dealer</th>
             <th>Salesperson</th>
+            <th class="num">Parties</th>
         </HeaderCells>
         <RowCells Context="b">
             <td class="cell-title">@b.Name</td>
+            <td>
+                @if (BeatDays.Parse(b.VisitDays).Count == 0)
+                {
+                    <span class="badge badge-muted no-dot">Every day</span>
+                }
+                else
+                {
+                    foreach (var d in BeatDays.Parse(b.VisitDays))
+                    {
+                        <span class='badge no-dot @(d == Today ? "badge-success" : "badge-info") day-badge'>@BeatDays.Short(d)</span>
+                    }
+                }
+            </td>
             <td>@DealerName(b.DealerId)</td>
             <td>@UserName(b.AssignedUserId)</td>
+            <td class="num"><b>@PartyCount(b.Id)</b></td>
         </RowCells>
+        <RowActions Context="b">
+            <button class="btn btn-sm" title="Shops on this beat" @onclick="() => OpenParties(b)"><Icon Name="store" Class="sm" /> Parties</button>
+        </RowActions>
         <FormFields Context="b">
             <label class="field full">
                 <span class="field-label req">Beat name</span>
                 <InputText @bind-Value="b.Name" placeholder="e.g. Baneshwor Route" />
                 <ValidationMessage For="() => b.Name" />
             </label>
+            <div class="field full">
+                <span class="field-label">Visit days</span>
+                <div class="day-picker">
+                    @foreach (var d in BeatDays.Week)
+                    {
+                        var day = d;
+                        <button type="button" class='chip @(HasDay(b, day) ? "active" : "")' @onclick="() => ToggleDay(b, day)">@BeatDays.Short(day)</button>
+                    }
+                </div>
+                <span class="hint">Days this beat is visited, e.g. Sun for Baneshwor. None selected = any day.</span>
+            </div>
             <label class="field">
                 <span class="field-label req">Dealer</span>
                 <InputSelect @bind-Value="b.DealerId">
@@ -63,16 +95,155 @@
             </label>
         </FormFields>
     </MasterList>
+
+    @* ---------------- Parties of one beat ---------------- *@
+    @if (partyBeat != null)
+    {
+        <div class="modal-backdrop">
+            <div class="modal lg" role="dialog" aria-modal="true">
+                <div class="modal-header">
+                    <h2>Parties of @partyBeat.Name</h2>
+                    <span class="badge badge-info no-dot">@BeatDays.Label(partyBeat.VisitDays)</span>
+                    <button type="button" class="btn btn-ghost btn-icon" aria-label="Close" @onclick="CloseParties"><Icon Name="x" /></button>
+                </div>
+                <div class="modal-body">
+                    <Alert Kind="error" Message="@moveError" />
+
+                    <div class="section-title mt-0"><Icon Name="store" Class="sm" /> On this beat (@InBeat.Count())</div>
+                    @if (!InBeat.Any())
+                    {
+                        <p class="muted small">No shops on this beat yet. Add them below, or on the Parties page.</p>
+                    }
+                    else
+                    {
+                        <div class="pick-list">
+                            @foreach (var p in InBeat)
+                            {
+                                <label class="pick-row" @key="p.Id">
+                                    <input type="checkbox" checked="@selectedOut.Contains(p.Id)" @onchange="e => Toggle(selectedOut, p.Id, e.Value)" />
+                                    <span class="pick-name">@p.Name</span>
+                                    <span class="muted small">@p.Address</span>
+                                </label>
+                            }
+                        </div>
+                        <div class="actions mt-1">
+                            <select style="max-width:260px" @bind="moveToBeatId">
+                                <option value="">Move selected to...</option>
+                                @foreach (var b in OtherBeats)
+                                {
+                                    <option value="@b.Id">@b.Name (@BeatDays.Label(b.VisitDays))</option>
+                                }
+                            </select>
+                            <button class="btn" disabled="@(busy || selectedOut.Count == 0 || string.IsNullOrEmpty(moveToBeatId))" @onclick="MoveOutAsync">
+                                <Icon Name="send" Class="sm" /> Move @selectedOut.Count
+                            </button>
+                        </div>
+                    }
+
+                    <div class="section-title mt-2"><Icon Name="plus" Class="sm" /> Add shops from other beats</div>
+                    <div class="input-icon mb-2">
+                        <Icon Name="search" />
+                        <input placeholder="Search shop name, address or beat..." @bind="addSearch" @bind:event="oninput" />
+                    </div>
+                    @if (!Addable.Any())
+                    {
+                        <p class="muted small mb-0">@(string.IsNullOrWhiteSpace(addSearch) ? "Type to find shops on other beats." : "No matching shops.")</p>
+                    }
+                    else
+                    {
+                        <div class="pick-list">
+                            @foreach (var p in Addable)
+                            {
+                                <label class="pick-row" @key="p.Id">
+                                    <input type="checkbox" checked="@selectedIn.Contains(p.Id)" @onchange="e => Toggle(selectedIn, p.Id, e.Value)" />
+                                    <span class="pick-name">@p.Name</span>
+                                    <span class="badge badge-muted no-dot">@BeatName(p.BeatId)</span>
+                                    <span class="muted small">@p.Address</span>
+                                </label>
+                            }
+                        </div>
+                    }
+                </div>
+                <div class="modal-footer">
+                    <button class="btn" disabled="@busy" @onclick="CloseParties">Close</button>
+                    <button class="btn btn-primary" disabled="@(busy || selectedIn.Count == 0)" @onclick="MoveInAsync">
+                        @if (busy)
+                        {
+                            <span class="spinner"></span>
+                        }
+                        else
+                        {
+                            <Icon Name="plus" />
+                        }
+                        <span>Add @selectedIn.Count to @partyBeat.Name</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
 </RoleGuard>
 
 @code {
     private List<Dealer> dealers = new();
     private List<UserDto> users = new();
+    private List<Beat> beats = new();
+    private List<Party> parties = new();
     private string? error;
     private bool loaded;
 
+    private Beat? partyBeat;
+    private readonly HashSet<string> selectedOut = new();
+    private readonly HashSet<string> selectedIn = new();
+    private string moveToBeatId = "";
+    private string addSearch = "";
+    private string? moveError;
+    private bool busy;
+
+    private static DayOfWeek Today => Fmt.Today().DayOfWeek;
+
     private string DealerName(string id) => dealers.FirstOrDefault(d => d.Id == id)?.Name ?? "";
     private string UserName(string id) => users.FirstOrDefault(u => u.Id == id)?.Name ?? "";
+    private string BeatName(string id) => beats.FirstOrDefault(b => b.Id == id)?.Name ?? "(no beat)";
+    private int PartyCount(string beatId) => parties.Count(p => p.IsActive && p.BeatId == beatId);
+
+    /// <summary>Sort beats by their first visit day (Sun..Sat), beats without days last.</summary>
+    private static int FirstDay(Beat b)
+    {
+        var days = BeatDays.Parse(b.VisitDays);
+        return days.Count == 0 ? 99 : Array.IndexOf(BeatDays.Week, days[0]);
+    }
+
+    private static bool HasDay(Beat b, DayOfWeek d) => BeatDays.Parse(b.VisitDays).Contains(d);
+
+    private static void ToggleDay(Beat b, DayOfWeek d)
+    {
+        var days = BeatDays.Parse(b.VisitDays);
+        if (!days.Remove(d)) days.Add(d);
+        b.VisitDays = BeatDays.Format(days);
+    }
+
+    private IEnumerable<Party> InBeat => partyBeat == null ? Enumerable.Empty<Party>()
+        : parties.Where(p => p.IsActive && p.BeatId == partyBeat.Id).OrderBy(p => p.Name);
+
+    private IEnumerable<Beat> OtherBeats => partyBeat == null ? Enumerable.Empty<Beat>()
+        : beats.Where(b => b.IsActive && b.Id != partyBeat.Id).OrderBy(b => b.Name);
+
+    /// <summary>Shops on other beats matching the search (at most 100 shown).</summary>
+    private IEnumerable<Party> Addable
+    {
+        get
+        {
+            if (partyBeat == null || string.IsNullOrWhiteSpace(addSearch)) return Enumerable.Empty<Party>();
+            var f = addSearch.Trim();
+            return parties
+                .Where(p => p.IsActive && p.BeatId != partyBeat.Id)
+                .Where(p => p.Name.Contains(f, StringComparison.OrdinalIgnoreCase)
+                            || p.Address.Contains(f, StringComparison.OrdinalIgnoreCase)
+                            || BeatName(p.BeatId).Contains(f, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(p => p.Name)
+                .Take(100);
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -81,11 +252,64 @@
         {
             dealers = await Api.GetAsync<List<Dealer>>("api/masters/dealers");
             users = await Api.GetAsync<List<UserDto>>("api/users");
+            await LoadPartiesAsync();
             loaded = true;
         }
         catch (ApiException ex)
         {
             error = ex.Message;
+        }
+    }
+
+    private void OnBeatsLoaded(List<Beat> loadedBeats) => beats = loadedBeats;
+
+    private async Task LoadPartiesAsync() => parties = await Api.GetAsync<List<Party>>("api/masters/parties");
+
+    // ------------------------------------------------------------------ Parties of a beat
+
+    private void OpenParties(Beat b)
+    {
+        partyBeat = b;
+        selectedOut.Clear();
+        selectedIn.Clear();
+        moveToBeatId = "";
+        addSearch = "";
+        moveError = null;
+    }
+
+    private void CloseParties() => partyBeat = null;
+
+    private static void Toggle(HashSet<string> set, string id, object? value)
+    {
+        if (value is true) set.Add(id);
+        else set.Remove(id);
+    }
+
+    private Task MoveOutAsync() => MoveAsync(selectedOut, moveToBeatId);
+
+    private Task MoveInAsync() => partyBeat == null ? Task.CompletedTask : MoveAsync(selectedIn, partyBeat.Id);
+
+    private async Task MoveAsync(HashSet<string> ids, string toBeatId)
+    {
+        if (ids.Count == 0 || string.IsNullOrEmpty(toBeatId)) return;
+        busy = true;
+        moveError = null;
+        try
+        {
+            var res = await Api.PostAsync<PartyMoveResult>("api/masters/parties/move",
+                new PartyMoveRequest { PartyIds = ids.ToList(), BeatId = toBeatId });
+            Toast.Success($"{res.Moved} shop(s) moved to {BeatName(toBeatId)}.", "Parties moved");
+            ids.Clear();
+            moveToBeatId = "";
+            await LoadPartiesAsync();
+        }
+        catch (ApiException ex)
+        {
+            moveError = ex.Message;
+        }
+        finally
+        {
+            busy = false;
         }
     }
 }

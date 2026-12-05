@@ -260,17 +260,25 @@
                         <span class="field-label req">Beat</span>
                         @if (boot.Beats.Count == 1)
                         {
-                            <input value="@boot.Beats[0].Name" readonly />
+                            <input value="@BeatText(boot.Beats[0])" readonly />
                         }
                         else
                         {
                             <select @bind="beatId" @bind:after="OnBeatChanged" disabled="@(boot.Beats.Count == 0)">
                                 <option value="">Select today's beat</option>
-                                @foreach (var b in boot.Beats)
+                                @foreach (var b in BeatsTodayFirst)
                                 {
-                                    <option value="@b.Id">@b.Name</option>
+                                    <option value="@b.Id">@BeatText(b)</option>
                                 }
                             </select>
+                        }
+                        @if (SelectedBeat != null && !IsTodayBeat(SelectedBeat))
+                        {
+                            <span class="hint warn">Not today's beat: it is visited on @BeatDays.Label(SelectedBeat.VisitDays).</span>
+                        }
+                        else if (boot.Beats.Count > 0 && !boot.Beats.Any(IsTodayBeat))
+                        {
+                            <span class="hint">No beat is set for today (@Fmt.Today().DayOfWeek). Pick the beat you are visiting.</span>
                         }
                     </div>
                     <div class="field">
@@ -614,6 +622,23 @@
 
     private Party? SelectedParty => boot?.Parties.FirstOrDefault(p => p.Id == partyId);
 
+    // ---- Beat week days: today's beat first and selected automatically; others still allowed.
+    private static DayOfWeek TodayDow => Fmt.Today().DayOfWeek;
+
+    private static bool IsTodayBeat(Beat b) => BeatDays.IsOn(b.VisitDays, TodayDow);
+
+    private Beat? SelectedBeat => boot?.Beats.FirstOrDefault(b => b.Id == beatId);
+
+    private IEnumerable<Beat> BeatsTodayFirst =>
+        (boot?.Beats ?? new List<Beat>()).OrderByDescending(IsTodayBeat).ThenBy(b => b.Name);
+
+    /// <summary>"Baneshwor (today)", "Koteshwor (Mon, Thu)", or just the name when the beat has no days set.</summary>
+    private static string BeatText(Beat b)
+    {
+        if (BeatDays.Parse(b.VisitDays).Count == 0) return b.Name;
+        return IsTodayBeat(b) ? $"{b.Name} (today)" : $"{b.Name} ({BeatDays.Label(b.VisitDays)})";
+    }
+
     /// <summary>Active brands that have at least one product (chips on the order screen).</summary>
     private List<Brand> BrandsWithProducts =>
         boot == null ? new List<Brand>()
@@ -739,7 +764,13 @@
             loadError = ex.Message;
         }
 
-        if (boot != null && boot.Beats.Count == 1) beatId = boot.Beats[0].Id;
+        if (boot != null && string.IsNullOrEmpty(beatId))
+        {
+            // Select today's beat automatically: the one set for today's week day, else the only beat.
+            var todays = boot.Beats.Where(b => BeatDays.Parse(b.VisitDays).Contains(TodayDow)).ToList();
+            if (todays.Count == 1) beatId = todays[0].Id;
+            else if (boot.Beats.Count == 1) beatId = boot.Beats[0].Id;
+        }
     }
 
     private async Task EnsureAttendanceAsync()
@@ -1126,7 +1157,7 @@
         trackBusy = true;
         try
         {
-            var beat = string.IsNullOrEmpty(beatId) ? boot.Beats[0].Id : beatId;
+            var beat = string.IsNullOrEmpty(beatId) ? (boot.Beats.FirstOrDefault(IsTodayBeat) ?? boot.Beats[0]).Id : beatId;
             var err = await Tracking.StartAsync(beat);
             if (err != null) Toast.Error(err, "Could not start tracking");
             else Toast.Success("Your route is being recorded. Keep this app open.", "Beat started");

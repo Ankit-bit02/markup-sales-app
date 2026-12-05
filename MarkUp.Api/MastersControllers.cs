@@ -175,6 +175,13 @@ public sealed class BeatsController : MasterControllerBase<Beat>
         if (user.DealerId != item.DealerId)
             throw AppException.BadRequest($"{user.Name} belongs to a different dealer. A beat's salesperson must belong to the beat's dealer.");
 
+        // Week days: keep only valid day names, in week order ("Sunday,Thursday"); empty = any day.
+        var raw = (item.VisitDays ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var days = BeatDays.Parse(item.VisitDays);
+        if (raw.Length != days.Count && raw.Distinct(StringComparer.OrdinalIgnoreCase).Count() != days.Count)
+            throw AppException.BadRequest("Select valid week days for the beat.");
+        item.VisitDays = BeatDays.Format(days);
+
         if (all.Any(x => x.Id != item.Id && x.DealerId == item.DealerId && Same(x.Name, item.Name)))
             throw AppException.Conflict($"Beat \"{item.Name}\" already exists for this dealer.");
     }
@@ -195,6 +202,40 @@ public sealed class PartiesController : MasterControllerBase<Party>
 
         if (all.Any(x => x.Id != item.Id && x.BeatId == item.BeatId && Same(x.Name, item.Name)))
             throw AppException.Conflict($"Party \"{item.Name}\" already exists in this beat.");
+    }
+
+
+
+    /// <summary>POST api/masters/parties/move: moves the selected parties into one beat (Beats page → Parties).</summary>
+    [HttpPost("move")]
+    public async Task<ActionResult<PartyMoveResult>> Move([FromBody] PartyMoveRequest req)
+    {
+        var ids = (req.PartyIds ?? new List<string>()).Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).ToHashSet();
+        if (ids.Count == 0) throw AppException.BadRequest("Select at least one party.");
+
+        var moved = 0;
+        await Store.WriteLockedAsync(async () =>
+        {
+            var beat = await Store.FindAsync<Beat>(req.BeatId);
+            if (beat == null || !beat.IsActive) throw AppException.BadRequest("Select an active beat.");
+
+            var all = await Store.GetAllAsync<Party>();
+            var toMove = all.Where(p => ids.Contains(p.Id) && p.BeatId != beat.Id).ToList();
+            if (toMove.Count == 0) return;
+
+            // A beat cannot hold two shops with the same name.
+            var clash = toMove.Where(p => all.Any(x => x.BeatId == beat.Id && Same(x.Name, p.Name)))
+                .Select(p => p.Name).Distinct().ToList();
+            var dupInBatch = toMove.GroupBy(p => p.Name.Trim(), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key);
+            clash.AddRange(dupInBatch);
+            if (clash.Count > 0)
+                throw AppException.Conflict($"{beat.Name} already has a shop named: {string.Join(", ", clash.Distinct())}. Rename or deactivate one first.");
+
+            foreach (var p in toMove) p.BeatId = beat.Id;
+            await Store.UpdateRangeAsync(toMove);
+            moved = toMove.Count;
+        });
+        return Ok(new PartyMoveResult { Moved = moved });
     }
 }
 

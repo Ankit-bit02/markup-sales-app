@@ -87,6 +87,9 @@ public class Beat : IEntity, IActivatable
 
     [Required(ErrorMessage = "Select the salesperson for this beat.")]
     public string AssignedUserId { get; set; } = "";
+    /// <summary>Week days the beat is visited, e.g. "Sunday,Thursday". Empty = any day.</summary>
+    [StringLength(80)]
+    public string VisitDays { get; set; } = "";
 
     public bool IsActive { get; set; } = true;
 }
