@@ -11,7 +11,8 @@
 
 @if (Auth.IsLoggedIn && !Auth.MustChangePassword)
 {
-    <div class='shell @(menuOpen ? "menu-open" : "")'>
+    @* The menu (phone) opens and closes in the browser itself (see the menu code in app.js), so it always responds. *@
+    <div class="shell">
         <aside class="sidebar">
             <div class="sidebar-brand">
                 <img src="icons/icon-192.png" alt="" />
@@ -19,8 +20,27 @@
                     <b>MARK_UP</b>
                     <small>Sales &amp; Billing</small>
                 </div>
-                <button class="btn btn-ghost btn-icon sidebar-close" aria-label="Close menu" @onclick="CloseMenu"><Icon Name="x" /></button>
+                <button type="button" class="btn btn-ghost btn-icon sidebar-close" aria-label="Close menu" data-menu="close"><Icon Name="x" /></button>
             </div>
+
+            @* Status shown in the sidebar on desktop (the top bar is hidden there). *@
+            @if (!online || Tracking.IsTripTracking || Tracking.IsTracking)
+            {
+                <div class="sidebar-status">
+                    @if (!online)
+                    {
+                        <span class="badge badge-warning"><Icon Name="wifi-off" Class="sm" /> Offline</span>
+                    }
+                    @if (Tracking.IsTripTracking)
+                    {
+                        <a class="badge badge-success track-badge" href="trip" title="Delivery trip tracking is on"><span class="pulse-dot sm"></span> Trip tracking</a>
+                    }
+                    else if (Tracking.IsTracking)
+                    {
+                        <a class="badge badge-success track-badge" href="sales" title="Beat tracking is on"><span class="pulse-dot sm"></span> Beat tracking</a>
+                    }
+                </div>
+            }
 
             <nav class="sidebar-nav">
                 <div class="nav-section">Main</div>
@@ -75,18 +95,19 @@
                     <Avatar Photo="@Auth.Photo" Name="@Auth.Name" />
                     <div class="who">
                         <b>@Auth.Name</b>
-                        <small>@RoleLabel</small>
+                        <span class="badge badge-role-@Auth.Role no-dot">@RoleLabel</span>
                     </div>
                 </a>
                 <button class="btn btn-ghost btn-icon" title="Log out" aria-label="Log out" @onclick="LogoutAsync"><Icon Name="logout" /></button>
             </div>
         </aside>
 
-        <div class="backdrop" @onclick="CloseMenu"></div>
+        <div class="backdrop" data-menu="close"></div>
 
         <div class="main">
+            @* Mobile only (hidden on desktop by CSS): menu button, status and profile picture. *@
             <header class="topbar">
-                <button class="btn btn-ghost btn-icon menu-btn" aria-label="Open menu" @onclick="OpenMenu"><Icon Name="menu" /></button>
+                <button type="button" class="btn btn-ghost btn-icon menu-btn" aria-label="Open menu" data-menu="open"><Icon Name="menu" /></button>
                 <span class="topbar-title">MARK_UP</span>
                 <span class="spacer"></span>
                 @if (!online)
@@ -101,11 +122,7 @@
                 {
                     <a class="badge badge-success track-badge" href="sales" title="Beat tracking is on"><span class="pulse-dot sm"></span> Tracking</a>
                 }
-                <span class="badge badge-role-@Auth.Role no-dot">@RoleLabel</span>
                 <a class="topbar-user" href="profile" title="My Profile">
-                    <div class="who">
-                        <b>@Auth.Name</b>
-                    </div>
                     <Avatar Photo="@Auth.Photo" Name="@Auth.Name" Class="light" />
                 </a>
             </header>
@@ -137,7 +154,6 @@ else
 @code {
     private bool online = true;
     private string photoUserId = "";
-    private bool menuOpen;
     private DotNetObjectReference<MainLayout>? selfRef;
     private Timer? timer;
     private string attendanceCheckedFor = "";
@@ -154,7 +170,6 @@ else
     protected override void OnInitialized()
     {
         Auth.Changed += OnAuthChanged;
-        Nav.LocationChanged += OnLocationChanged;
         Tracking.Changed += OnTrackingChanged;
     }
 
@@ -174,10 +189,10 @@ else
         await LoadPhotoAsync();
         await Tracking.ResumeAsync();
         await EnsureBillAttendanceAsync();
-
     }
+
     /// <summary>
-    /// Billing staff: the first sign-in of the day records attendance (time + GPS).
+    /// Billing staff and drivers: the first sign-in of the day records attendance (time + GPS).
     /// If location is refused or unavailable the time is still recorded as "No GPS".
     /// Offline: nothing is saved and it is tried again on the next minute tick.
     /// </summary>
@@ -271,17 +286,6 @@ else
         await EnsureBillAttendanceAsync();
     }
 
-    private void OpenMenu() => menuOpen = true;
-
-    private void CloseMenu() => menuOpen = false;
-
-    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
-    {
-        if (!menuOpen) return;
-        menuOpen = false;
-        _ = InvokeAsync(StateHasChanged);
-    }
-
     private async Task LogoutAsync()
     {
         if (Auth.IsInRole(Roles.Sales, Roles.Driver))
@@ -298,7 +302,6 @@ else
             return;
         }
 
-        menuOpen = false;
         if (Auth.IsInRole(Roles.Sales, Roles.Driver)) await Tracking.SignOutAsync();
         await Auth.ClearAsync();
         Nav.NavigateTo("login", replace: true);
@@ -324,7 +327,6 @@ else
     {
         Auth.Changed -= OnAuthChanged;
         Tracking.Changed -= OnTrackingChanged;
-        Nav.LocationChanged -= OnLocationChanged;
         timer?.Dispose();
         selfRef?.Dispose();
     }

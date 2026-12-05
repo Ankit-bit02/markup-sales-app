@@ -235,7 +235,20 @@ p {
     display: none;
     margin-left: auto;
     color: #fff;
+    position: relative;
+    z-index: 2;
 }
+
+.sidebar-status {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 18px 2px;
+}
+
+    .sidebar-status .badge {
+        font-size: .74rem;
+    }
 
 .sidebar-nav {
     flex: 1;
@@ -309,6 +322,11 @@ p {
             font-size: .76rem;
             color: var(--sidebar-text);
         }
+        .sidebar-user .who .badge {
+            margin-top: 3px;
+            font-size: .68rem;
+            padding: 1px 8px;
+        }
 
 .avatar {
     width: 36px;
@@ -354,6 +372,13 @@ p {
         display: none;
     }
 
+@media (min-width: 961px) {
+    .topbar {
+        display: none;
+    }
+    /* desktop: status, role and profile are in the sidebar */
+}
+
 .topbar-title {
     font-weight: 650;
     font-size: 1rem;
@@ -378,7 +403,7 @@ p {
         }
 
 .content {
-    padding: 24px;
+    padding: 20px 24px 24px;
     width: 100%;
     max-width: 1280px;
     margin: 0 auto;
@@ -418,7 +443,17 @@ p {
     .topbar {
         padding: 0 12px;
         padding-top: env(safe-area-inset-top);
+        height: 54px;
     }
+
+    .toast-host {
+        top: calc(54px + 10px);
+    }
+
+    .sidebar-status {
+        display: none;
+    }
+    /* mobile: shown in the top bar */
 
         .topbar .menu-btn {
             display: inline-flex;
@@ -790,6 +825,11 @@ ul.validation-errors {
         box-shadow: 0 0 0 3px var(--primary-ring);
     }
 
+/* Blazor moves focus to the page heading after each navigation (for screen readers); don't draw a box around it. */
+h1:focus, h1:focus-visible, [tabindex="-1"]:focus {
+    outline: none;
+}
+
     button:disabled, .btn.disabled {
         opacity: .55;
         cursor: not-allowed;
@@ -1010,7 +1050,7 @@ ul.validation-errors {
 /* ---------------------------------------------------------------- Toasts */
 .toast-host {
     position: fixed;
-    top: calc(var(--topbar-h) + 12px);
+    top: 16px;
     right: 16px;
     z-index: 200;
     display: flex;
@@ -1103,7 +1143,7 @@ ul.validation-errors {
 
 @media (max-width: 600px) {
     .toast-host {
-        top: 12px;
+        top: 64px;
         left: 12px;
         right: 12px;
         width: auto;

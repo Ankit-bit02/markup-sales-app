@@ -395,6 +395,23 @@
         if (all.length) fit(m, all);
     };
 
+
+
+    // ------------------------------------------------------------------ Phone menu (sidebar)
+    // Opened and closed here in the browser (not through Blazor) so the buttons always respond.
+    // Buttons use data-menu="open" / data-menu="close"; tapping a link in the menu also closes it.
+    window.markup.menu = function (open) {
+        var shell = document.querySelector(".shell");
+        if (shell) shell.classList.toggle("menu-open", !!open);
+    };
+
+    document.addEventListener("click", function (e) {
+        var t = e.target;
+        if (!t || !t.closest) return;
+        if (t.closest('[data-menu="open"]')) { window.markup.menu(true); return; }
+        if (t.closest('[data-menu="close"]') || t.closest(".sidebar a")) window.markup.menu(false);
+    });
+
     if ("serviceWorker" in navigator) {
         window.addEventListener("load", function () {
             navigator.serviceWorker.register("service-worker.js").catch(function () { /* offline install not available */ });
