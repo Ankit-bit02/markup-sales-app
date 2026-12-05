@@ -35,6 +35,8 @@ public static class TableRegistry
         [typeof(OrderItem)] = "OrderItems",
         [typeof(UserProfileRecord)] = "Profiles",
         [typeof(AppSettings)] = "AppSettings",
+        [typeof(Vehicle)] = "Vehicles",
+        [typeof(Trip)] = "Trips",
     };
 
     public static IReadOnlyDictionary<Type, string> All => Tabs;

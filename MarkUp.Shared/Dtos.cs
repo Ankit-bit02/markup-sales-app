@@ -83,6 +83,8 @@ public class LookupsResponse
     public List<LookupItem> SalesUsers { get; set; } = new();
     /// <summary>Active billing staff (Admin only; empty for others). Used by the Attendance report.</summary>
     public List<LookupItem> BillUsers { get; set; } = new();
+    /// <summary>Active drivers (Admin only; empty for others). Used by the Attendance report.</summary>
+    public List<LookupItem> DriverUsers { get; set; } = new();
     public List<LookupItem> Dealers { get; set; } = new();
     public List<LookupItem> Beats { get; set; } = new();
     public List<LookupItem> Products { get; set; } = new();
@@ -432,6 +434,9 @@ public class TrackPointRequest
 
     [StringLength(40)]
     public string BeatId { get; set; } = "";
+    /// <summary>Set while a delivery trip is running on this phone.</summary>
+    [StringLength(64)]
+    public string TripId { get; set; } = "";
 }
 
 public class TrackUploadRequest
@@ -556,4 +561,166 @@ public class NewPartyRequest
 
     /// <summary>GPS accuracy in metres reported by the phone (0 = unknown).</summary>
     public double Accuracy { get; set; }
+}
+
+// ---------------------------------------------------------------- Delivery trips
+
+public class StartTripRequest
+{
+    /// <summary>Client-generated GUID so a retried sync never creates a second trip.</summary>
+    [Required, StringLength(64)]
+    public string Id { get; set; } = "";
+
+    [Required(ErrorMessage = "Select a vehicle."), StringLength(64)]
+    public string VehicleId { get; set; } = "";
+
+    /// <summary>Sales user starting: the driver (optional). Driver user starting: ignored.</summary>
+    [StringLength(64)]
+    public string DriverUserId { get; set; } = "";
+
+    /// <summary>Driver user starting: the salesperson riding along (optional). Sales user starting: ignored.</summary>
+    [StringLength(64)]
+    public string SalesUserId { get; set; } = "";
+
+    public DateTime CapturedAt { get; set; }
+    public double Lat { get; set; }
+    public double Lng { get; set; }
+}
+
+public class EndTripRequest
+{
+    public DateTime CapturedAt { get; set; }
+    public double Lat { get; set; }
+    public double Lng { get; set; }
+
+    [StringLength(300)]
+    public string Note { get; set; } = "";
+}
+
+public class DeliveryRequest
+{
+    [Required, StringLength(64)]
+    public string OrderId { get; set; } = "";
+
+    public DateTime CapturedAt { get; set; }
+    public double Lat { get; set; }
+    public double Lng { get; set; }
+}
+
+public class TripView
+{
+    public string Id { get; set; } = "";
+    public DateOnly Date { get; set; }
+    public string Status { get; set; } = "";
+    public string VehicleId { get; set; } = "";
+    public string VehicleNumber { get; set; } = "";
+    public string VehicleName { get; set; } = "";
+    public string DriverUserId { get; set; } = "";
+    public string DriverName { get; set; } = "";
+    public string SalesUserId { get; set; } = "";
+    public string SalesName { get; set; } = "";
+    public string StartedByName { get; set; } = "";
+    public string StartTime { get; set; } = "";
+    public string EndDate { get; set; } = "";
+    public string EndTime { get; set; } = "";
+    public decimal DistanceKm { get; set; }
+    public int DeliveredCount { get; set; }
+    public string Note { get; set; } = "";
+}
+
+public class TripVehicle
+{
+    public string Id { get; set; } = "";
+    public string Number { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Type { get; set; } = "";
+
+    /// <summary>Who has it on a running trip; empty when free.</summary>
+    public string BusyWith { get; set; } = "";
+}
+
+public class DeliverableOrder
+{
+    public string Id { get; set; } = "";
+    public string OrderNo { get; set; } = "";
+    public DateOnly Date { get; set; }
+    public string PartyId { get; set; } = "";
+    public string PartyName { get; set; } = "";
+    public string PartyAddress { get; set; } = "";
+    public string PartyPhone { get; set; } = "";
+    public string BeatName { get; set; } = "";
+    public double? PartyLat { get; set; }
+    public double? PartyLng { get; set; }
+    public decimal TotalValue { get; set; }
+    public string DeliveredAt { get; set; } = "";
+
+    /// <summary>Delivered on this trip (can still be undone while the trip runs).</summary>
+    public bool Delivered { get; set; }
+}
+
+/// <summary>Everything the Delivery Trip screen needs.</summary>
+public class TripBootstrap
+{
+    public DateOnly Today { get; set; }
+    public TripView? ActiveTrip { get; set; }
+    public List<TripVehicle> Vehicles { get; set; } = new();
+    public List<LookupItem> Drivers { get; set; } = new();
+    public List<LookupItem> Salespeople { get; set; } = new();
+
+    /// <summary>Billed orders not delivered yet (recent ones), plus those delivered on the active trip.</summary>
+    public List<DeliverableOrder> Orders { get; set; } = new();
+}
+
+public class DeliveryResult
+{
+    public string OrderId { get; set; } = "";
+    public string OrderNo { get; set; } = "";
+    public string DeliveredAt { get; set; } = "";
+    public bool AlreadyDelivered { get; set; }
+}
+
+/// <summary>A vehicle on a running trip, for the admin live map.</summary>
+public class LiveVehicle
+{
+    public string TripId { get; set; } = "";
+    public string VehicleId { get; set; } = "";
+    public string VehicleNumber { get; set; } = "";
+    public string VehicleName { get; set; } = "";
+    public string DriverName { get; set; } = "";
+    public string SalesName { get; set; } = "";
+    public DateOnly Date { get; set; }
+    public string StartTime { get; set; } = "";
+    public int DeliveredCount { get; set; }
+    public bool HasLocation { get; set; }
+    public double Lat { get; set; }
+    public double Lng { get; set; }
+    public double Accuracy { get; set; }
+    public string LastSeen { get; set; } = "";
+    public int MinutesAgo { get; set; }
+
+    /// <summary>A point arrived in the last 10 minutes.</summary>
+    public bool IsTracking { get; set; }
+}
+
+public class TripDelivery
+{
+    public string OrderId { get; set; } = "";
+    public string OrderNo { get; set; } = "";
+    public string PartyName { get; set; } = "";
+    public string Time { get; set; } = "";
+    public double Lat { get; set; }
+    public double Lng { get; set; }
+    public decimal TotalValue { get; set; }
+}
+
+/// <summary>Route and deliveries of one trip, for the admin map.</summary>
+public class TripRouteView
+{
+    public TripView Trip { get; set; } = new();
+    public List<RoutePoint> Points { get; set; } = new();
+    public List<TripDelivery> Deliveries { get; set; } = new();
+    public decimal DistanceKm { get; set; }
+    public int TrackedMinutes { get; set; }
+    public string FirstTime { get; set; } = "";
+    public string LastTime { get; set; } = "";
 }

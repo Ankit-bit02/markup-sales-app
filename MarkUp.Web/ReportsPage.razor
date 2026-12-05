@@ -24,6 +24,7 @@
                         <option value="@ReportKinds.PartyList">Party Name List</option>
                         <option value="@ReportKinds.Products">Product Report</option>
                         <option value="@ReportKinds.Attendance">Attendance Report</option>
+                        <option value="@ReportKinds.Trips">Delivery Trip Report</option>
                     </select>
                     <span class="hint">@KindHint</span>
                 </label>
@@ -36,7 +37,7 @@
                     </label>
                 }
 
-                @if (kind == ReportKinds.Attendance)
+                @if (IsRange)
                 {
                     <label class="field">
                         <span class="field-label req">From</span>
@@ -82,10 +83,40 @@
                                     <option value="@u.Id">@u.Name</option>
                                 }
                             </optgroup>
+                            <optgroup label="Drivers">
+                                @foreach (var u in lookups.DriverUsers)
+                                {
+                                    <option value="@u.Id">@u.Name</option>
+                                }
+                            </optgroup>
                         </select>
                     </label>
                 }
-                else if (!IsSales && kind != ReportKinds.Products && kind != ReportKinds.Attendance && lookups != null)
+                else if (kind == ReportKinds.Trips && !IsSales && lookups != null)
+                {
+                    <label class="field">
+                        <span class="field-label">Person</span>
+                        <select @bind="userId">
+                            <option value="">Everyone</option>
+                            <optgroup label="Salespeople">
+                                @foreach (var u in lookups.SalesUsers)
+                                {
+                                    <option value="@u.Id">@u.Name</option>
+                                }
+                            </optgroup>
+                            @if (lookups.DriverUsers.Count > 0)
+                            {
+                                <optgroup label="Drivers">
+                                    @foreach (var u in lookups.DriverUsers)
+                                    {
+                                        <option value="@u.Id">@u.Name</option>
+                                    }
+                                </optgroup>
+                            }
+                        </select>
+                    </label>
+                }
+                else if (!IsSales && kind != ReportKinds.Products && !IsRange && lookups != null)
                 {
                     <label class="field">
                         <span class="field-label">Salesperson</span>
@@ -266,9 +297,12 @@
 
     private bool IsSales => Auth.Role == Roles.Sales;
 
-    /// <summary>Sales see only their own data; billing staff see only their own attendance.</summary>
-    private bool OwnOnly => IsSales || (Auth.Role == Roles.Bill && kind == ReportKinds.Attendance);
+    /// <summary>Sales see only their own data; billing staff and drivers see only their own attendance.</summary>
+    private bool OwnOnly => IsSales || (Auth.IsInRole(Roles.Bill, Roles.Driver) && kind == ReportKinds.Attendance);
     private bool NeedsDate => kind is ReportKinds.Dsr or ReportKinds.TargetVsAch or ReportKinds.ProductTarget;
+
+    /// <summary>Reports that take a From–To date range.</summary>
+    private bool IsRange => kind is ReportKinds.Attendance or ReportKinds.Trips;
 
     private string KindHint => kind switch
     {
@@ -278,6 +312,7 @@
         ReportKinds.PartyList => "All active parties with contact details.",
         ReportKinds.Products => "All active products with rates.",
         ReportKinds.Attendance => "Sign-in time and location for each day in the range.",
+        ReportKinds.Trips => "Delivery trips: vehicle, people, times, distance and orders delivered.",
         _ => ""
     };
 
@@ -313,7 +348,7 @@
             "date=" + Fmt.Date(date),
             "view=" + Uri.EscapeDataString(view)
         };
-        if (kind == ReportKinds.Attendance)
+        if (IsRange)
         {
             q.Add("from=" + Fmt.Date(fromDate));
             q.Add("to=" + Fmt.Date(toDate));
@@ -328,10 +363,10 @@
         return $"api/reports/{kind}?" + string.Join("&", q);
     }
 
-    /// <summary>Checks the attendance date range before calling the server.</summary>
+    /// <summary>Checks the date range (Attendance and Trip reports) before calling the server.</summary>
     private bool RangeOk()
     {
-        if (kind != ReportKinds.Attendance) return true;
+        if (!IsRange) return true;
         if (fromDate > toDate)
         {
             error = "From date must be on or before To date.";
@@ -367,7 +402,7 @@
         error = null;
         try
         {
-            var fallbackName = kind == ReportKinds.Attendance
+            var fallbackName = IsRange
                 ? $"{kind}-{Fmt.Date(fromDate)}_to_{Fmt.Date(toDate)}.{format}"
                 : $"{kind}-{Fmt.Date(date)}.{format}";
             var file = await Api.DownloadAsync(BuildUrl(format), fallbackName);

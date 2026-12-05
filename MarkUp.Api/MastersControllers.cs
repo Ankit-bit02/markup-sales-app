@@ -214,6 +214,21 @@ public sealed class BrandsController : MasterControllerBase<Brand>
     }
 }
 
+
+[Route("api/masters/vehicles")]
+public sealed class VehiclesController : MasterControllerBase<Vehicle>
+{
+    public VehiclesController(SheetStore store) : base(store) { }
+
+    protected override Task ValidateAsync(Vehicle item, List<Vehicle> all)
+    {
+        item.Number = string.Join(' ', item.Number.ToUpperInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        if (all.Any(x => x.Id != item.Id && Same(x.Number, item.Number)))
+            throw AppException.Conflict($"Vehicle \"{item.Number}\" already exists.");
+        return Task.CompletedTask;
+    }
+}
+
 [Route("api/masters/products")]
 public sealed class ProductsController : MasterControllerBase<Product>
 {

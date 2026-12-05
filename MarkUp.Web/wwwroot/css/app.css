@@ -1387,6 +1387,12 @@ table.table {
     border-color: #b6e6df;
 }
 
+.badge-role-Driver {
+    background: #fff4e5;
+    color: #a65b00;
+    border-color: #fbd9a8;
+}
+
 /* ---------------------------------------------------------------- Tabs */
 .tabs {
     display: inline-flex;
@@ -2403,6 +2409,15 @@ a.track-badge {
         border-top: 3px dashed #8a94a6;
     }
 
+    .lg-line.trip {
+        border-top-color: #c2410c;
+    }
+
+.lg-dot.truck {
+    background: #c2410c;
+    border-radius: 3px;
+}
+
 .map-pin span {
     display: flex;
     align-items: center;
@@ -2441,6 +2456,16 @@ a.track-badge {
     background: #7c3aed;
 }
 
+.map-pin.truck span {
+    background: #c2410c;
+    border-radius: 8px;
+    font-size: 10px;
+    letter-spacing: -.02em;
+}
+
+.map-pin.truck.stale span {
+    background: #8a94a6;
+}
 .map-pin.live span {
     animation: pin-pulse 2s infinite;
 }
@@ -2568,3 +2593,59 @@ a.track-badge {
         box-shadow: none;
     }
 }
+
+/* ---------------- Delivery trip ---------------- */
+.trip-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 0 18px 14px;
+}
+
+.dl-list {
+    border-top: 1px solid var(--border);
+}
+
+.dl-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+}
+
+    .dl-item:last-child {
+        border-bottom: 0;
+    }
+
+    .dl-item.done {
+        background: var(--success-bg);
+    }
+
+    .dl-item .dl-main {
+        flex: 1;
+        min-width: 200px;
+    }
+
+        .dl-item .dl-main b {
+            display: block;
+        }
+
+    .dl-item .dl-sub {
+        color: var(--muted);
+        font-size: .85rem;
+    }
+
+    .dl-item .dl-value {
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+    }
+
+    .dl-item .dl-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+    }

@@ -18,7 +18,11 @@ public sealed class TrackingService
 {
     public const string TabPrefix = "Track_";
 
+    /// <summary>Delivery-trip points: one tab per day, "Trip_yyyy-MM-dd".</summary>
+    public const string TripTabPrefix = "Trip_";
+
     private static readonly string[] Header = { "UserId", "Kind", "Time", "Lat", "Lng", "Accuracy", "BeatId" };
+    private static readonly string[] TripHeader = { "TripId", "VehicleId", "UserId", "Kind", "Time", "Lat", "Lng", "Accuracy" };
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     /// <summary>Points less accurate than this are kept but not drawn on the route.</summary>
@@ -37,8 +41,11 @@ public sealed class TrackingService
     private readonly AppClock _clock;
     private readonly AppOptions _app;
     private readonly ConcurrentDictionary<string, LivePoint> _live = new();
+    /// <summary>Latest point of each running delivery trip (key = TripId).</summary>
+    private readonly ConcurrentDictionary<string, LivePoint> _liveTrips = new();
     private readonly SemaphoreSlim _seedLock = new(1, 1);
     private DateOnly _seededFor;
+    private DateOnly _tripsSeededFor;
 
     public TrackingService(SheetStore store, MasterData masters, AppClock clock, IOptions<AppOptions> app)
     {
@@ -49,16 +56,29 @@ public sealed class TrackingService
     }
 
     public static string TabFor(DateOnly date) => TabPrefix + date.ToString("yyyy-MM-dd", Inv);
+    public static string TripTabFor(DateOnly date) => TripTabPrefix + date.ToString("yyyy-MM-dd", Inv);
 
     // ------------------------------------------------------------------ Upload (salesperson)
 
-    public async Task<TrackUploadResult> UploadAsync(string userId, TrackUploadRequest req)
+    /// <param name="beatAllowed">True for salespeople (beat route). Drivers only send delivery-trip points.</param>
+    public async Task<TrackUploadResult> UploadAsync(string userId, TrackUploadRequest req, bool beatAllowed = true)
     {
         var result = new TrackUploadResult();
         var now = _clock.Now;
         var oldest = now.AddDays(-Math.Max(1, _app.MaxOfflineDays));
         var byDay = new Dictionary<DateOnly, List<IList<object>>>();
+        var tripByDay = new Dictionary<DateOnly, List<IList<object>>>();
         LivePoint? latest = null;
+        var latestTrip = new Dictionary<string, LivePoint>();
+
+        // Trips this user is part of (driver, salesperson or the one who started it).
+        Dictionary<string, Trip>? myTrips = null;
+        if ((req.Points ?? new List<TrackPointRequest>()).Any(p => !string.IsNullOrWhiteSpace(p.TripId)))
+        {
+            myTrips = (await _store.GetAllAsync<Trip>())
+                .Where(t => t.StartedByUserId == userId || t.DriverUserId == userId || t.SalesUserId == userId)
+                .ToDictionary(t => t.Id);
+        }
 
         foreach (var p in req.Points ?? new List<TrackPointRequest>())
         {
@@ -71,7 +91,17 @@ public sealed class TrackingService
                         && !(p.Lat == 0 && p.Lng == 0)
                         && p.Accuracy >= 0 && p.Accuracy <= StoreAccuracyLimit
                         && p.CapturedAt != default && p.CapturedAt <= now.AddMinutes(10) && p.CapturedAt >= oldest;
-            if (!valid)
+
+            var tripId = (p.TripId ?? "").Trim();
+            Trip? trip = null;
+            if (tripId.Length > 0) myTrips?.TryGetValue(tripId, out trip);
+            var beatId = (p.BeatId ?? "").Trim();
+
+            // Beat route: salespeople only; a trip-only point (no beat) from a salesperson stays out of the beat route.
+            var toBeat = beatAllowed && (tripId.Length == 0 || beatId.Length > 0);
+            var toTrip = trip != null;
+
+            if (!valid || (!toBeat && !toTrip))
             {
                 result.Dropped++;
                 continue;
@@ -80,31 +110,222 @@ public sealed class TrackingService
             var at = new DateTime(p.CapturedAt.Year, p.CapturedAt.Month, p.CapturedAt.Day,
                 p.CapturedAt.Hour, p.CapturedAt.Minute, p.CapturedAt.Second, DateTimeKind.Unspecified);
             var day = DateOnly.FromDateTime(at);
-            if (!byDay.TryGetValue(day, out var rows)) byDay[day] = rows = new List<IList<object>>();
-            rows.Add(new List<object>
-            {
-                userId,
-                p.Kind,
-                at.ToString("yyyy-MM-dd HH:mm:ss", Inv),
-                Math.Round(p.Lat, 6).ToString("R", Inv),
-                Math.Round(p.Lng, 6).ToString("R", Inv),
-                Math.Round(p.Accuracy).ToString(Inv),
-                (p.BeatId ?? "").Trim()
-            });
-            result.Saved++;
+            var time = at.ToString("yyyy-MM-dd HH:mm:ss", Inv);
+            var lat = Math.Round(p.Lat, 6).ToString("R", Inv);
+            var lng = Math.Round(p.Lng, 6).ToString("R", Inv);
+            var acc = Math.Round(p.Accuracy).ToString(Inv);
 
-            if (latest == null || at >= latest.At)
-                latest = new LivePoint(p.Kind, at, p.Lat, p.Lng, p.Accuracy, (p.BeatId ?? "").Trim());
+            if (toBeat)
+            {
+                if (!byDay.TryGetValue(day, out var rows)) byDay[day] = rows = new List<IList<object>>();
+                rows.Add(new List<object> { userId, p.Kind, time, lat, lng, acc, beatId });
+                if (latest == null || at >= latest.At)
+                    latest = new LivePoint(p.Kind, at, p.Lat, p.Lng, p.Accuracy, beatId);
+            }
+
+            if (toTrip)
+            {
+                if (!tripByDay.TryGetValue(day, out var rows)) tripByDay[day] = rows = new List<IList<object>>();
+                rows.Add(new List<object> { trip!.Id, trip.VehicleId, userId, p.Kind, time, lat, lng, acc });
+                if (!latestTrip.TryGetValue(trip.Id, out var lt) || at >= lt.At)
+                    latestTrip[trip.Id] = new LivePoint(p.Kind, at, p.Lat, p.Lng, p.Accuracy, "");
+            }
+            result.Saved++;
         }
 
         foreach (var (day, rows) in byDay.OrderBy(d => d.Key))
             await _store.AppendRawAsync(TabFor(day), Header, rows);
+        foreach (var (day, rows) in tripByDay.OrderBy(d => d.Key))
+            await _store.AppendRawAsync(TripTabFor(day), TripHeader, rows);
 
         if (latest != null && DateOnly.FromDateTime(latest.At) == _clock.Today)
         {
             _live.AddOrUpdate(userId, latest, (_, old) => latest.At >= old.At ? latest : old);
         }
+        foreach (var (tripId, point) in latestTrip)
+        {
+            _liveTrips.AddOrUpdate(tripId, point, (_, old) => point.At >= old.At ? point : old);
+        }
         return result;
+    }
+
+    // ------------------------------------------------------------------ Delivery trip points
+
+    /// <summary>All stored points of one trip, oldest first (reads the Trip_ tab of each day the trip ran).</summary>
+    private async Task<List<LivePoint>> TripPointsAsync(Trip trip)
+    {
+        var last = DateOnly.TryParseExact(trip.EndDate, "yyyy-MM-dd", Inv, DateTimeStyles.None, out var end) ? end : _clock.Today;
+        if (last < trip.Date) last = trip.Date;
+        if (last.DayNumber - trip.Date.DayNumber > 7) last = trip.Date.AddDays(7);
+
+        var points = new List<LivePoint>();
+        var seen = new HashSet<string>();
+        for (var d = trip.Date; d <= last; d = d.AddDays(1))
+        {
+            foreach (var row in await _store.ReadRawAsync(TripTabFor(d), TripHeader.Length))
+            {
+                if (row[0] != trip.Id) continue;
+                if (!DateTime.TryParseExact(row[4], "yyyy-MM-dd HH:mm:ss", Inv, DateTimeStyles.None, out var at)) continue;
+                if (!double.TryParse(row[5], NumberStyles.Float, Inv, out var lat)) continue;
+                if (!double.TryParse(row[6], NumberStyles.Float, Inv, out var lng)) continue;
+                double.TryParse(row[7], NumberStyles.Float, Inv, out var acc);
+                // Two phones on the same trip (driver + salesperson) can send the same moment twice.
+                if (!seen.Add($"{row[3]}|{at:O}|{row[2]}")) continue;
+                points.Add(new LivePoint(row[3], at, lat, lng, acc, ""));
+            }
+        }
+        points.Sort((a, b) => a.At.CompareTo(b.At));
+        return points;
+    }
+
+    /// <summary>Distance driven on a trip, skipping gaps and GPS glitches.</summary>
+    public async Task<decimal> TripDistanceKmAsync(Trip trip)
+    {
+        var pts = (await TripPointsAsync(trip)).Where(p => p.Kind != TrackKinds.Point || p.Accuracy <= RouteAccuracyLimit).ToList();
+        var (km, _) = Measure(pts);
+        return Math.Round((decimal)km, 1);
+    }
+
+    /// <summary>Kilometres and tracked minutes along a list of points (sorted by time).</summary>
+    private static (double Km, double Minutes) Measure(List<LivePoint> pts)
+    {
+        double km = 0, minutes = 0;
+        for (var i = 1; i < pts.Count; i++)
+        {
+            var a = pts[i - 1];
+            var b = pts[i];
+            if (a.Kind == TrackKinds.End) continue;
+            var mins = (b.At - a.At).TotalMinutes;
+            if (mins <= 0 || mins > GapMinutes) continue;
+            var d = DistanceKm(a.Lat, a.Lng, b.Lat, b.Lng);
+            if (d / (mins / 60.0) > 150) continue;
+            km += d;
+            minutes += mins;
+        }
+        return (km, minutes);
+    }
+
+    // ------------------------------------------------------------------ Vehicles on running trips (admin)
+
+    public async Task<List<LiveVehicle>> LiveVehiclesAsync()
+    {
+        var running = (await _store.GetAllAsync<Trip>()).Where(x => x.Status == TripStatus.Active).ToList();
+        await SeedTripsAsync(running);
+        var now = _clock.Now;
+        var m = await _masters.LoadAsync();
+        var vehicles = (await _store.GetAllAsync<Vehicle>()).ToDictionary(v => v.Id);
+        var orders = await _store.GetAllAsync<Order>();
+
+        var list = new List<LiveVehicle>();
+        foreach (var t in running.OrderBy(x => x.Date).ThenBy(x => x.StartTime))
+        {
+            var view = TripService.ToView(t, m, vehicles, orders);
+            var item = new LiveVehicle
+            {
+                TripId = t.Id,
+                VehicleId = t.VehicleId,
+                VehicleNumber = view.VehicleNumber,
+                VehicleName = view.VehicleName,
+                DriverName = view.DriverName,
+                SalesName = view.SalesName,
+                Date = t.Date,
+                StartTime = t.StartTime,
+                DeliveredCount = view.DeliveredCount
+            };
+            if (_liveTrips.TryGetValue(t.Id, out var p))
+            {
+                item.HasLocation = true;
+                item.Lat = p.Lat;
+                item.Lng = p.Lng;
+                item.Accuracy = Math.Round(p.Accuracy);
+                item.LastSeen = p.At.ToString(p.At.Date == now.Date ? "HH:mm" : "dd MMM HH:mm", Inv);
+                item.MinutesAgo = Math.Max(0, (int)(now - p.At).TotalMinutes);
+                item.IsTracking = p.Kind != TrackKinds.End && item.MinutesAgo <= 10;
+            }
+            else if (t.StartLat != 0 || t.StartLng != 0)
+            {
+                // No points yet (e.g. after a server restart before the seed found any): show where it started.
+                item.HasLocation = true;
+                item.Lat = t.StartLat;
+                item.Lng = t.StartLng;
+                item.LastSeen = t.StartTime;
+                var start = t.Date.ToDateTime(TimeOnly.TryParseExact(t.StartTime, "HH:mm", Inv, DateTimeStyles.None, out var st) ? st : TimeOnly.MinValue);
+                item.MinutesAgo = Math.Max(0, (int)(now - start).TotalMinutes);
+            }
+            list.Add(item);
+        }
+        return list;
+    }
+
+    /// <summary>After a restart the in-memory trip positions are empty: fill them once a day from the Trip_ tabs.</summary>
+    private async Task SeedTripsAsync(List<Trip> running)
+    {
+        var today = _clock.Today;
+        if (_tripsSeededFor == today || running.Count == 0) return;
+        await _seedLock.WaitAsync();
+        try
+        {
+            if (_tripsSeededFor == today) return;
+            foreach (var t in running.Where(x => !_liveTrips.ContainsKey(x.Id)))
+            {
+                var pts = await TripPointsAsync(t);
+                if (pts.Count > 0) _liveTrips[t.Id] = pts[^1];
+            }
+            var runningIds = running.Select(x => x.Id).ToHashSet();
+            foreach (var key in _liveTrips.Keys.Where(k => !runningIds.Contains(k)).ToList())
+                _liveTrips.TryRemove(key, out _);
+            _tripsSeededFor = today;
+        }
+        finally
+        {
+            _seedLock.Release();
+        }
+    }
+
+    public async Task<TripRouteView> TripRouteAsync(string tripId)
+    {
+        var trip = await _store.FindAsync<Trip>(tripId) ?? throw AppException.NotFound("Trip not found.");
+        var m = await _masters.LoadAsync();
+        var vehicles = (await _store.GetAllAsync<Vehicle>()).ToDictionary(v => v.Id);
+        var orders = await _store.GetAllAsync<Order>();
+
+        var pts = (await TripPointsAsync(trip)).Where(p => p.Kind != TrackKinds.Point || p.Accuracy <= RouteAccuracyLimit).ToList();
+        var (km, minutes) = Measure(pts);
+
+        return new TripRouteView
+        {
+            Trip = TripService.ToView(trip, m, vehicles, orders),
+            Points = pts.Select(p => new RoutePoint
+            {
+                Time = p.At.ToString("HH:mm:ss", Inv),
+                Kind = p.Kind,
+                Lat = p.Lat,
+                Lng = p.Lng,
+                Accuracy = Math.Round(p.Accuracy)
+            }).ToList(),
+            Deliveries = orders.Where(o => o.DeliveryTripId == trip.Id)
+                .OrderBy(o => o.DeliveredAt, StringComparer.Ordinal)
+                .Select(o =>
+                {
+                    m.Parties.TryGetValue(o.PartyId, out var party);
+                    var hasGps = o.DeliveryLat != 0 || o.DeliveryLng != 0;
+                    return new TripDelivery
+                    {
+                        OrderId = o.Id,
+                        OrderNo = o.OrderNo,
+                        PartyName = party?.Name ?? "",
+                        Time = o.DeliveredAt.Length >= 16 ? o.DeliveredAt[11..16] : o.DeliveredAt,
+                        // Where it was tapped; the shop's location when the phone had no GPS.
+                        Lat = hasGps ? o.DeliveryLat : party?.Lat ?? 0,
+                        Lng = hasGps ? o.DeliveryLng : party?.Lng ?? 0,
+                        TotalValue = o.TotalValue
+                    };
+                }).ToList(),
+            DistanceKm = trip.Status == TripStatus.Completed && trip.DistanceKm > 0 ? trip.DistanceKm : Math.Round((decimal)km, 1),
+            TrackedMinutes = (int)Math.Round(minutes),
+            FirstTime = pts.FirstOrDefault()?.At.ToString("HH:mm", Inv) ?? "",
+            LastTime = pts.LastOrDefault()?.At.ToString("HH:mm", Inv) ?? ""
+        };
     }
 
     // ------------------------------------------------------------------ Live map (admin)
@@ -254,19 +475,7 @@ public sealed class TrackingService
         };
 
         // Distance and tracked time: skip gaps and impossible jumps (GPS glitches).
-        double km = 0, minutes = 0;
-        for (var i = 1; i < routePoints.Count; i++)
-        {
-            var a = routePoints[i - 1];
-            var b = routePoints[i];
-            if (a.Kind == TrackKinds.End) continue;
-            var mins = (b.At - a.At).TotalMinutes;
-            if (mins <= 0 || mins > GapMinutes) continue;
-            var d = DistanceKm(a.Lat, a.Lng, b.Lat, b.Lng);
-            if (d / (mins / 60.0) > 150) continue;
-            km += d;
-            minutes += mins;
-        }
+        var (km, minutes) = Measure(routePoints);
         view.DistanceKm = Math.Round((decimal)km, 1);
         view.TrackedMinutes = (int)Math.Round(minutes);
         return view;
@@ -299,7 +508,7 @@ public sealed class TrackingService
     }
 }
 
-/// <summary>Deletes tracking tabs older than App:TrackingRetentionDays, twice a day.</summary>
+/// <summary>Deletes tracking tabs (Track_ and Trip_) older than App:TrackingRetentionDays, twice a day.</summary>
 public sealed class TrackingCleanupService : BackgroundService
 {
     private readonly SheetStore _store;
@@ -331,10 +540,13 @@ public sealed class TrackingCleanupService : BackgroundService
             try
             {
                 var cutoff = _clock.Today.AddDays(-Math.Max(7, _app.TrackingRetentionDays));
-                var old = (await _store.ListTabsAsync(TrackingService.TabPrefix))
-                    .Where(t => DateOnly.TryParseExact(t[TrackingService.TabPrefix.Length..], "yyyy-MM-dd",
-                                    CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) && d < cutoff)
-                    .ToList();
+                var old = new List<string>();
+                foreach (var prefix in new[] { TrackingService.TabPrefix, TrackingService.TripTabPrefix })
+                {
+                    old.AddRange((await _store.ListTabsAsync(prefix))
+                        .Where(t => DateOnly.TryParseExact(t[prefix.Length..], "yyyy-MM-dd",
+                                        CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) && d < cutoff));
+                }
                 if (old.Count > 0)
                 {
                     await _store.DeleteTabsAsync(old);
@@ -372,11 +584,11 @@ public sealed class TrackingController : ControllerBase
         _clock = clock;
     }
 
-    /// <summary>Salesperson's phone sends a batch of GPS points.</summary>
+    /// <summary>Salesperson's or driver's phone sends a batch of GPS points (beat and/or delivery trip).</summary>
     [HttpPost("points")]
-    [Authorize(Roles = Roles.Sales)]
+    [Authorize(Roles = Roles.SalesOrDriver)]
     public async Task<ActionResult<TrackUploadResult>> Upload([FromBody] TrackUploadRequest req) =>
-        Ok(await _tracking.UploadAsync(User.UserId(), req));
+        Ok(await _tracking.UploadAsync(User.UserId(), req, beatAllowed: User.Role() == Roles.Sales));
 
     /// <summary>Last known position of every salesperson today.</summary>
     [HttpGet("live")]

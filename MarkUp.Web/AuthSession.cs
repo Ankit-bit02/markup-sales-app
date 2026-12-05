@@ -68,6 +68,7 @@ public sealed class AuthSession
         Roles.Sales => "sales",
         Roles.Bill => "billing",
         Roles.Admin => "admin",
+        Roles.Driver => "trip",
         _ => "login"
     };
 }

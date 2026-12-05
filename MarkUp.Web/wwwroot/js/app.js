@@ -314,6 +314,87 @@
         if (all.length) fit(m, all);
     };
 
+
+    function shortPlate(n) {
+        var parts = String(n || "").trim().split(/\s+/);
+        var last = parts[parts.length - 1] || "?";
+        return last.length > 4 ? last.slice(-4) : last;
+    }
+
+    /** vehicles: LiveVehicle[] (camelCase from C#). */
+    window.markup.mapShowVehicles = function (id, vehicles, fitAll) {
+        var m = maps[id];
+        if (!m) return;
+        clear(m);
+        var list = [];
+        (vehicles || []).forEach(function (v) {
+            if (!v.hasLocation) return;
+            var cls = v.isTracking ? "truck" : "truck stale";
+            var status = v.isTracking ? "Tracking now" : "Last seen " + esc(v.lastSeen) + " (" + v.minutesAgo + " min ago)";
+            var html = "<b>" + esc(v.vehicleNumber) + "</b>" + (v.vehicleName ? " &middot; " + esc(v.vehicleName) : "") +
+                "<br>" + status +
+                (v.driverName ? "<br>Driver: " + esc(v.driverName) : "") +
+                (v.salesName ? "<br>Salesperson: " + esc(v.salesName) : "") +
+                "<br>Started " + esc(v.startTime) + " &middot; Delivered: " + v.deliveredCount;
+            var mk = L.marker([v.lat, v.lng], { icon: pin(shortPlate(v.vehicleNumber), cls), zIndexOffset: v.isTracking ? 1000 : 0 }).bindPopup(html);
+            mk.addTo(m.layer);
+            m.markers["trip-" + v.tripId] = mk;
+            list.push(mk);
+        });
+        if (fitAll && list.length) fit(m, list);
+    };
+
+    /** tr: TripRouteView (camelCase from C#). */
+    window.markup.mapShowTrip = function (id, tr) {
+        var m = maps[id];
+        if (!m) return;
+        clear(m);
+        var all = [];
+        var pts = (tr && tr.points) || [];
+
+        var seg = [], prev = null;
+        function toMs(t) { var a = t.split(":"); return ((+a[0]) * 3600 + (+a[1]) * 60 + (+(a[2] || 0))) * 1000; }
+        function flush() {
+            if (seg.length > 1) all.push(L.polyline(seg, { color: "#c2410c", weight: 4, opacity: .85 }).addTo(m.layer));
+            seg = [];
+        }
+        pts.forEach(function (p) {
+            var ll = [p.lat, p.lng];
+            if (prev) {
+                var diff = toMs(p.time) - toMs(prev.time);
+                if (diff > GAP_MS || prev.kind === "End") {
+                    flush();
+                    L.polyline([[prev.lat, prev.lng], ll], { color: "#8a94a6", weight: 3, dashArray: "6 8", opacity: .9 })
+                        .bindTooltip("Not tracked " + esc(prev.time.substring(0, 5)) + " - " + esc(p.time.substring(0, 5)))
+                        .addTo(m.layer);
+                }
+            }
+            seg.push(ll);
+            prev = p;
+        });
+        flush();
+
+        if (pts.length) {
+            var first = pts[0], last = pts[pts.length - 1];
+            var ended = tr.trip && tr.trip.status === "Completed";
+            all.push(L.marker([first.lat, first.lng], { icon: pin("S", "start") })
+                .bindPopup("<b>Trip start</b><br>" + esc(first.time.substring(0, 5))).addTo(m.layer));
+            all.push(L.marker([last.lat, last.lng], { icon: pin(ended ? "E" : shortPlate(tr.trip.vehicleNumber), ended ? "end" : "truck"), zIndexOffset: 800 })
+                .bindPopup("<b>" + (ended ? "Trip ended" : "Last point") + "</b><br>" + esc(last.time.substring(0, 5))).addTo(m.layer));
+        }
+
+        ((tr && tr.deliveries) || []).forEach(function (d, i) {
+            if (!d.lat && !d.lng) return;
+            var html = "<b>" + (i + 1) + ". " + esc(d.partyName) + "</b><br>Delivered " + esc(d.time) +
+                "<br>Order " + esc(d.orderNo) + " &middot; NPR " + money(d.totalValue);
+            var mk = L.marker([d.lat, d.lng], { icon: pin(String(i + 1), "stop"), zIndexOffset: 500 }).bindPopup(html).addTo(m.layer);
+            m.markers["dlv-" + i] = mk;
+            all.push(mk);
+        });
+
+        if (all.length) fit(m, all);
+    };
+
     if ("serviceWorker" in navigator) {
         window.addEventListener("load", function () {
             navigator.serviceWorker.register("service-worker.js").catch(function () { /* offline install not available */ });

@@ -4,9 +4,12 @@ using Microsoft.JSInterop;
 namespace MarkUp.Web;
 
 /// <summary>
-/// Beat tracking on the salesperson's phone.
-/// Start beat .. End beat: GPS points are recorded while the app is open (see markup.trackStart in app.js),
-/// kept on the phone and uploaded in small batches. Works offline; points wait until the connection returns.
+/// Location tracking on the phone, for two things that can run at the same time:
+/// - Beat tracking (salesperson): Start beat .. End beat.
+/// - Delivery trip tracking (salesperson or driver): Start trip .. End trip.
+/// GPS points are recorded while the app is open (see markup.trackStart in app.js), kept on the phone
+/// and uploaded in small batches. Works offline; points wait until the connection returns.
+/// Each point carries the BeatId and/or TripId it belongs to.
 /// </summary>
 public sealed class TrackingClient : IDisposable
 {
@@ -24,6 +27,13 @@ public sealed class TrackingClient : IDisposable
         public DateTime StartedAt { get; set; }
     }
 
+    private sealed class TripState
+    {
+        public string UserId { get; set; } = "";
+        public string TripId { get; set; } = "";
+        public DateTime StartedAt { get; set; }
+    }
+
     private readonly IJSRuntime _js;
     private readonly Browser _browser;
     private readonly ApiClient _api;
@@ -32,6 +42,8 @@ public sealed class TrackingClient : IDisposable
     private Timer? _timer;
     private List<TrackPointRequest> _queue = new();
     private TrackState? _state;
+    private TripState? _trip;
+    private bool _watching;
     private bool _uploading;
     private bool _loadedFor;
     private string _loadedUser = "";
@@ -48,10 +60,19 @@ public sealed class TrackingClient : IDisposable
 
     public event Action? Changed;
 
+    /// <summary>Beat tracking is on.</summary>
     public bool IsTracking => _state != null;
     public DateTime? StartedAt => _state?.StartedAt;
     public string BeatId => _state?.BeatId ?? "";
+
+    /// <summary>Delivery trip tracking is on.</summary>
+    public bool IsTripTracking => _trip != null;
+    public string TripId => _trip?.TripId ?? "";
+    public DateTime? TripStartedAt => _trip?.StartedAt;
+
     public DateTime? LastPointAt { get; private set; }
+    public double? LastLat => _lastLat;
+    public double? LastLng => _lastLng;
     public int Waiting => _queue.Count;
     public string? LastError { get; private set; }
 
@@ -59,6 +80,7 @@ public sealed class TrackingClient : IDisposable
     public bool WakeLockOk { get; private set; } = true;
 
     private string StateKey => $"mk_track_state_{_auth.UserId}";
+    private string TripKey => $"mk_track_trip_{_auth.UserId}";
     private string QueueKey => $"mk_track_queue_{_auth.UserId}";
     private string ConsentKey => $"mk_track_consent_{_auth.UserId}";
 
@@ -66,34 +88,44 @@ public sealed class TrackingClient : IDisposable
 
     public async Task SaveConsentAsync() => await _browser.SetItemAsync(ConsentKey, "yes");
 
-    /// <summary>Loads saved state after sign-in or a page reload and continues tracking the same day.</summary>
+    /// <summary>Loads saved state after sign-in or a page reload and continues tracking.</summary>
     public async Task ResumeAsync()
     {
-        if (!_auth.IsLoggedIn || _auth.Role != Roles.Sales) return;
+        if (!_auth.IsLoggedIn || !_auth.IsInRole(Roles.Sales, Roles.Driver)) return;
         if (_loadedFor && _loadedUser == _auth.UserId) return;
         _loadedFor = true;
         _loadedUser = _auth.UserId;
 
         _queue = await _browser.GetJsonAsync<List<TrackPointRequest>>(QueueKey) ?? new List<TrackPointRequest>();
-        var saved = await _browser.GetJsonAsync<TrackState>(StateKey);
         EnsureTimer();
 
-        if (saved != null && saved.UserId == _auth.UserId)
+        if (_auth.Role == Roles.Sales)
         {
-            if (DateOnly.FromDateTime(saved.StartedAt) == Fmt.Today())
+            var saved = await _browser.GetJsonAsync<TrackState>(StateKey);
+            if (saved != null && saved.UserId == _auth.UserId)
             {
-                _state = saved;
-                await StartWatchAsync();
-            }
-            else
-            {
-                // Started on an earlier day and never ended: drop it (the office sees a gap after the last point).
-                await _browser.RemoveItemAsync(StateKey);
+                if (DateOnly.FromDateTime(saved.StartedAt) == Fmt.Today())
+                {
+                    _state = saved;
+                }
+                else
+                {
+                    // Started on an earlier day and never ended: drop it (the office sees a gap after the last point).
+                    await _browser.RemoveItemAsync(StateKey);
+                }
             }
         }
+
+        // A trip may run past midnight; the Delivery Trip page checks with the server that it is still running.
+        var trip = await _browser.GetJsonAsync<TripState>(TripKey);
+        if (trip != null && trip.UserId == _auth.UserId) _trip = trip;
+
+        if (_state != null || _trip != null) await StartWatchAsync();
         Changed?.Invoke();
         _ = FlushAsync();
     }
+
+    // ------------------------------------------------------------------ Beat
 
     public async Task<string?> StartAsync(string beatId)
     {
@@ -103,7 +135,7 @@ public sealed class TrackingClient : IDisposable
 
         _state = new TrackState { UserId = _auth.UserId, BeatId = beatId, StartedAt = Fmt.LocalNow() };
         await _browser.SetJsonAsync(StateKey, _state);
-        await AddPointAsync(TrackKinds.Start, geo.Lat, geo.Lng, geo.Accuracy);
+        await AddPointAsync(TrackKinds.Start, geo.Lat, geo.Lng, geo.Accuracy, beatId, "");
         await StartWatchAsync();
         EnsureTimer();
         Changed?.Invoke();
@@ -111,61 +143,108 @@ public sealed class TrackingClient : IDisposable
         return null;
     }
 
+    /// <summary>Ends beat tracking. A running delivery trip keeps tracking.</summary>
     public async Task StopAsync()
     {
         if (_state == null) return;
-        await _js.InvokeVoidAsync("markup.trackStop");
-
-        double lat, lng, acc = 0;
-        if (_lastLat is { } la && _lastLng is { } ln)
-        {
-            lat = la;
-            lng = ln;
-        }
-        else
-        {
-            var geo = await _browser.GetLocationAsync();
-            lat = geo.Ok ? geo.Lat : 0;
-            lng = geo.Ok ? geo.Lng : 0;
-            acc = geo.Accuracy;
-        }
-        if (lat != 0 || lng != 0) await AddPointAsync(TrackKinds.End, lat, lng, acc);
+        var (lat, lng, acc) = await CurrentPositionAsync();
+        if (lat != 0 || lng != 0) await AddPointAsync(TrackKinds.End, lat, lng, acc, _state.BeatId, "");
 
         _state = null;
         LastError = null;
         await _browser.RemoveItemAsync(StateKey);
+        await StopWatchIfIdleAsync();
         Changed?.Invoke();
         await FlushAsync();
     }
 
-    /// <summary>Called on log out: ends tracking and forgets this user's state in memory.</summary>
+    // ------------------------------------------------------------------ Delivery trip
+
+    /// <summary>Starts tracking a trip that the server has already created. The start point is the trip's start location.</summary>
+    public async Task StartTripAsync(string tripId, double lat, double lng, double accuracy)
+    {
+        if (_trip?.TripId == tripId) return;
+        _trip = new TripState { UserId = _auth.UserId, TripId = tripId, StartedAt = Fmt.LocalNow() };
+        await _browser.SetJsonAsync(TripKey, _trip);
+        await AddPointAsync(TrackKinds.Start, lat, lng, accuracy, "", tripId);
+        await StartWatchAsync();
+        EnsureTimer();
+        Changed?.Invoke();
+        _ = FlushAsync();
+    }
+
+    /// <summary>Continues tracking a running trip on this phone (e.g. after the trip was started on another phone).</summary>
+    public async Task<string?> ResumeTripAsync(string tripId)
+    {
+        if (_trip?.TripId == tripId) return null;
+        var geo = await _browser.GetLocationAsync();
+        if (!geo.Ok) return geo.Error ?? "Could not get your location.";
+        _trip = new TripState { UserId = _auth.UserId, TripId = tripId, StartedAt = Fmt.LocalNow() };
+        await _browser.SetJsonAsync(TripKey, _trip);
+        await AddPointAsync(TrackKinds.Point, geo.Lat, geo.Lng, geo.Accuracy, _state?.BeatId ?? "", tripId);
+        await StartWatchAsync();
+        EnsureTimer();
+        Changed?.Invoke();
+        _ = FlushAsync();
+        return null;
+    }
+
+    /// <summary>Stops trip tracking. Adds an End point unless the trip was already ended elsewhere.</summary>
+    public async Task EndTripAsync(bool addEndPoint = true)
+    {
+        if (_trip == null) return;
+        if (addEndPoint)
+        {
+            var (lat, lng, acc) = await CurrentPositionAsync();
+            if (lat != 0 || lng != 0) await AddPointAsync(TrackKinds.End, lat, lng, acc, "", _trip.TripId);
+        }
+
+        _trip = null;
+        LastError = null;
+        await _browser.RemoveItemAsync(TripKey);
+        await StopWatchIfIdleAsync();
+        Changed?.Invoke();
+        await FlushAsync();
+    }
+
+    /// <summary>Called on log out: ends beat tracking, pauses trip tracking (resumes at the next sign-in).</summary>
     public async Task SignOutAsync()
     {
         await StopAsync();
+        if (_watching)
+        {
+            await _js.InvokeVoidAsync("markup.trackStop");
+            _watching = false;
+        }
+        await FlushAsync();
+        _trip = null;
         _loadedFor = false;
         _loadedUser = "";
         _queue = new List<TrackPointRequest>();
     }
 
+    // ------------------------------------------------------------------ GPS callbacks
+
     [JSInvokable]
     public async Task OnTrackPoint(double lat, double lng, double accuracy)
     {
-        if (_state == null) return;
+        if (_state == null && _trip == null) return;
         if (!_auth.IsLoggedIn)
         {
             await _js.InvokeVoidAsync("markup.trackStop"); // session ended; resumes after the next sign-in
+            _watching = false;
             _loadedFor = false;
             return;
         }
         LastError = null;
 
-        // A new day started while the app was open: end yesterday's beat.
-        if (DateOnly.FromDateTime(_state.StartedAt) != Fmt.Today())
+        // A new day started while the app was open: end yesterday's beat (a trip carries on).
+        if (_state != null && DateOnly.FromDateTime(_state.StartedAt) != Fmt.Today())
         {
             await StopAsync();
-            return;
+            if (_trip == null) return;
         }
-        await AddPointAsync(TrackKinds.Point, lat, lng, accuracy);
+        await AddPointAsync(TrackKinds.Point, lat, lng, accuracy, _state?.BeatId ?? "", _trip?.TripId ?? "");
         Changed?.Invoke();
     }
 
@@ -175,6 +254,8 @@ public sealed class TrackingClient : IDisposable
         LastError = message;
         Changed?.Invoke();
     }
+
+    // ------------------------------------------------------------------ Upload
 
     /// <summary>Sends waiting points. Safe to call often; only one upload runs at a time.</summary>
     public async Task FlushAsync()
@@ -218,15 +299,34 @@ public sealed class TrackingClient : IDisposable
         }
     }
 
+    // ------------------------------------------------------------------ Helpers
+
     private async Task StartWatchAsync()
     {
+        if (_watching) return;
         _selfRef ??= DotNetObjectReference.Create(this);
         var res = await _js.InvokeAsync<StartResult>("markup.trackStart", _selfRef, IntervalMs, DistanceM);
         WakeLockOk = res.WakeLock;
         if (!res.Ok) LastError = res.Error;
+        _watching = true;
     }
 
-    private async Task AddPointAsync(string kind, double lat, double lng, double accuracy)
+    private async Task StopWatchIfIdleAsync()
+    {
+        if (_state != null || _trip != null || !_watching) return;
+        await _js.InvokeVoidAsync("markup.trackStop");
+        _watching = false;
+    }
+
+    /// <summary>The last tracked position, or a fresh GPS reading when there is none.</summary>
+    private async Task<(double Lat, double Lng, double Acc)> CurrentPositionAsync()
+    {
+        if (_lastLat is { } la && _lastLng is { } ln) return (la, ln, 0);
+        var geo = await _browser.GetLocationAsync();
+        return geo.Ok ? (geo.Lat, geo.Lng, geo.Accuracy) : (0, 0, 0);
+    }
+
+    private async Task AddPointAsync(string kind, double lat, double lng, double accuracy, string beatId, string tripId)
     {
         var now = Fmt.LocalNow();
         _queue.Add(new TrackPointRequest
@@ -237,7 +337,8 @@ public sealed class TrackingClient : IDisposable
             Lat = lat,
             Lng = lng,
             Accuracy = Math.Round(accuracy),
-            BeatId = _state?.BeatId ?? ""
+            BeatId = beatId,
+            TripId = tripId
         });
         if (_queue.Count > MaxQueue) _queue.RemoveRange(0, _queue.Count - MaxQueue);
         _lastLat = lat;

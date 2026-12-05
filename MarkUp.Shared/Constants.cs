@@ -6,11 +6,21 @@ public static class Roles
     public const string Sales = "Sales";
     public const string Bill = "Bill";
 
+    /// <summary>Drives the delivery vehicle. Sees only the Delivery Trip screen.</summary>
+    public const string Driver = "Driver";
+
     public const string AdminOrBill = Admin + "," + Bill;
+    public const string SalesOrDriver = Sales + "," + Driver;
 
-    public static readonly string[] All = { Admin, Sales, Bill };
+    public static readonly string[] All = { Admin, Sales, Bill, Driver };
 
-    public static bool IsValid(string? role) => role is Admin or Sales or Bill;
+    public static bool IsValid(string? role) => role is Admin or Sales or Bill or Driver;
+}
+
+public static class TripStatus
+{
+    public const string Active = "Active";
+    public const string Completed = "Completed";
 }
 
 public static class OrderStatus
@@ -58,6 +68,7 @@ public static class ReportKinds
     public const string TargetVsAch = "target-vs-ach";
     public const string ProductTarget = "product-target";
     public const string Attendance = "attendance";
+    public const string Trips = "trips";
 }
 
 public static class TargetViews

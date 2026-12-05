@@ -151,6 +151,57 @@ public class Brand : IEntity, IActivatable
 
     public bool IsActive { get; set; } = true;
 }
+
+public class Vehicle : IEntity, IActivatable
+{
+    public string Id { get; set; } = "";
+
+    /// <summary>Number plate, e.g. "BA 2 KHA 1234". Unique.</summary>
+    [Required(ErrorMessage = "Enter the vehicle number."), StringLength(20, MinimumLength = 2)]
+    public string Number { get; set; } = "";
+
+    /// <summary>Short name shown in lists, e.g. "Tata Ace 1".</summary>
+    [StringLength(60)]
+    public string Name { get; set; } = "";
+
+    /// <summary>e.g. Pickup, Van, Truck, Bike.</summary>
+    [StringLength(30)]
+    public string Type { get; set; } = "";
+
+    [StringLength(300)]
+    public string Notes { get; set; } = "";
+
+    public bool IsActive { get; set; } = true;
+}
+
+/// <summary>One delivery run of a vehicle. Started and ended on the phone of the salesperson or driver.</summary>
+public class Trip : IEntity
+{
+    public string Id { get; set; } = "";
+    public string VehicleId { get; set; } = "";
+    public DateOnly Date { get; set; }
+    public string Status { get; set; } = TripStatus.Active;
+    public string StartedByUserId { get; set; } = "";
+
+    /// <summary>Driver user (may be empty when the salesperson drives).</summary>
+    public string DriverUserId { get; set; } = "";
+
+    /// <summary>Salesperson riding along (may be empty).</summary>
+    public string SalesUserId { get; set; } = "";
+
+    public string StartTime { get; set; } = "";
+    public double StartLat { get; set; }
+    public double StartLng { get; set; }
+    public string EndDate { get; set; } = "";
+    public string EndTime { get; set; } = "";
+    public double EndLat { get; set; }
+    public double EndLng { get; set; }
+    public string EndedByUserId { get; set; } = "";
+    public decimal DistanceKm { get; set; }
+    public string Note { get; set; } = "";
+    public DateTime SyncedAt { get; set; }
+}
+
 public class Product : IEntity, IActivatable
 {
     public string Id { get; set; } = "";
@@ -350,6 +401,12 @@ public class Order : IEntity
     public double Lng { get; set; }
     public string LocationName { get; set; } = "";
     public DateTime SyncedAt { get; set; }
+    // Delivery (set when the order is tapped Delivered on a delivery trip). Status stays Billed.
+    public string DeliveredAt { get; set; } = "";
+    public string DeliveredBy { get; set; } = "";
+    public string DeliveryTripId { get; set; } = "";
+    public double DeliveryLat { get; set; }
+    public double DeliveryLng { get; set; }
 }
 
 public class OrderItem : IEntity

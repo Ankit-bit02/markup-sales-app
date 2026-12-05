@@ -43,6 +43,7 @@ public sealed class ReportService
         ReportKinds.TargetVsAch => TargetVsAchAsync(q),
         ReportKinds.ProductTarget => ProductTargetAsync(q),
         ReportKinds.Attendance => AttendanceAsync(q),
+        ReportKinds.Trips => TripsAsync(q),
         _ => throw AppException.NotFound("Unknown report.")
     };
 
@@ -452,6 +453,64 @@ public sealed class ReportService
         t.Footer.Add(new("Working days to date", elapsed.ToString(Inv)));
         return t;
     }
+
+
+    // ------------------------------------------------------------------ Delivery trips
+
+    private async Task<ReportTable> TripsAsync(ReportQuery q)
+    {
+        var m = await _masters.LoadAsync();
+        var vehicles = (await _store.GetAllAsync<Vehicle>()).ToDictionary(v => v.Id);
+        var orders = await _store.GetAllAsync<Order>();
+        var trips = (await _store.GetAllAsync<Trip>())
+            .Where(x => x.Date >= q.From && x.Date <= q.To)
+            .Where(x => string.IsNullOrEmpty(q.UserId) || x.StartedByUserId == q.UserId || x.DriverUserId == q.UserId || x.SalesUserId == q.UserId)
+            .OrderBy(x => x.Date)
+            .ThenBy(x => x.StartTime, StringComparer.Ordinal)
+            .ToList();
+
+        var t = new ReportTable
+        {
+            Title = "Delivery Trip Report",
+            Header =
+            {
+                new("From", DateText(q.From)),
+                new("To", DateText(q.To)),
+                new("Person", string.IsNullOrEmpty(q.UserId) ? "All" : m.UserName(q.UserId))
+            },
+            Columns = { "SN", "Date", "Vehicle", "Driver", "Salesperson", "Started", "Ended", "Status", "Distance (km)", "Delivered", "Delivered Value" },
+            NumericColumns = { 8, 9, 10 }
+        };
+
+        var sn = 1;
+        decimal totalKm = 0, totalValue = 0;
+        var totalDelivered = 0;
+        foreach (var trip in trips)
+        {
+            var v = TripService.ToView(trip, m, vehicles, orders);
+            var delivered = orders.Where(o => o.DeliveryTripId == trip.Id).ToList();
+            var value = delivered.Sum(o => o.TotalValue);
+            var ended = string.IsNullOrEmpty(trip.EndTime) ? "" : (trip.EndDate == DateText(trip.Date) ? trip.EndTime : $"{trip.EndDate} {trip.EndTime}");
+            totalKm += trip.DistanceKm;
+            totalValue += value;
+            totalDelivered += delivered.Count;
+            t.Rows.Add(new List<string>
+            {
+                (sn++).ToString(Inv), DateText(trip.Date),
+                string.IsNullOrWhiteSpace(v.VehicleName) ? v.VehicleNumber : $"{v.VehicleNumber} ({v.VehicleName})",
+                v.DriverName, v.SalesName, trip.StartTime, ended,
+                trip.Status == TripStatus.Active ? "Running" : "Completed",
+                trip.Status == TripStatus.Active ? "" : trip.DistanceKm.ToString("0.0", Inv),
+                delivered.Count.ToString(Inv), Money(value)
+            });
+        }
+
+        t.Footer.Add(new("Trips", trips.Count.ToString(Inv)));
+        t.Footer.Add(new("Total distance", totalKm.ToString("0.0", Inv) + " km"));
+        t.Footer.Add(new("Orders delivered", totalDelivered.ToString(Inv)));
+        t.Footer.Add(new("Delivered value", "NPR " + Money(totalValue)));
+        return t;
+    }
     // ------------------------------------------------------------------ Attendance
 
     private async Task<ReportTable> AttendanceAsync(ReportQuery q)
@@ -528,9 +587,10 @@ public sealed class ReportsController : ControllerBase
         if (fromDay > toDay) throw AppException.BadRequest("From date must be on or before To date.");
         if (toDay.DayNumber - fromDay.DayNumber > 366) throw AppException.BadRequest("Pick a range of one year or less.");
 
-        // Sales see only their own data in every report; Bill see only their own attendance.
+        // Sales see only their own data in every report; Bill and Driver see only their own attendance.
         var role = User.Role();
-        var ownOnly = role == Roles.Sales || (role == Roles.Bill && kind == ReportKinds.Attendance);
+        if (role == Roles.Driver && kind != ReportKinds.Attendance) throw AppException.Forbidden("Drivers can only see their own attendance.");
+        var ownOnly = role == Roles.Sales || (role is Roles.Bill or Roles.Driver && kind == ReportKinds.Attendance);
 
         var q = new ReportQuery
         {
@@ -544,7 +604,7 @@ public sealed class ReportsController : ControllerBase
         };
 
         var table = await _reports.BuildAsync(kind, q);
-        var fileBase = kind == ReportKinds.Attendance
+        var fileBase = kind is ReportKinds.Attendance or ReportKinds.Trips
             ? $"{kind}-{fromDay:yyyy-MM-dd}_to_{toDay:yyyy-MM-dd}"
             : $"{kind}-{day:yyyy-MM-dd}";
 

@@ -3,6 +3,15 @@ using MarkUp.Shared;
 
 namespace MarkUp.Web;
 
+/// <summary>A delivery-trip action waiting to be sent (Delivered tap, undo, or End trip).</summary>
+public sealed class TripAction
+{
+    public string TripId { get; set; } = "";
+    public string OrderId { get; set; } = "";
+    public DeliveryRequest? Deliver { get; set; }
+    public EndTripRequest? End { get; set; }
+}
+
 public sealed class QueuedRecord
 {
     public string Id { get; set; } = "";
@@ -25,6 +34,9 @@ public sealed class OfflineSync
     public const string KindAttendance = "attendance";
     public const string KindVisit = "visit";
     public const string KindParty = "party";
+    public const string KindTripDeliver = "trip-deliver";
+    public const string KindTripUndo = "trip-undo";
+    public const string KindTripEnd = "trip-end";
     private const int MaxResults = 30;
 
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
@@ -50,6 +62,7 @@ public sealed class OfflineSync
     private string ResultsKey => $"mk_results_{_auth.UserId}";
     private string BootKey => $"mk_boot_{_auth.UserId}";
     private string AttendanceKey => $"mk_att_{_auth.UserId}";
+    private string TripBootKey => $"mk_tripboot_{_auth.UserId}";
 
     // ------------------------------------------------------------------ Queue
 
@@ -120,7 +133,7 @@ public sealed class OfflineSync
     /// <summary>Sends waiting records in order. Stops at the first network problem and tries again later.</summary>
     public async Task SyncAsync()
     {
-        if (!_auth.IsLoggedIn || _auth.Role != Roles.Sales) return;
+        if (!_auth.IsLoggedIn || !_auth.IsInRole(Roles.Sales, Roles.Driver)) return;
         if (!await _gate.WaitAsync(0)) return; // already syncing
 
         IsSyncing = true;
@@ -144,6 +157,17 @@ public sealed class OfflineSync
                         // Queued before the visits that use it, so the shop always exists first.
                         var req = JsonSerializer.Deserialize<NewPartyRequest>(record.Json, JsonOpts)!;
                         await _api.PostAsync<Party>("api/sales/parties", req);
+                    }
+                    else if (record.Kind is KindTripDeliver or KindTripUndo or KindTripEnd)
+                    {
+                        var act = JsonSerializer.Deserialize<TripAction>(record.Json, JsonOpts)!;
+                        var tripPath = "api/trips/" + Uri.EscapeDataString(act.TripId);
+                        if (record.Kind == KindTripDeliver)
+                            await _api.PostAsync<DeliveryResult>(tripPath + "/deliveries", act.Deliver!);
+                        else if (record.Kind == KindTripUndo)
+                            await _api.DeleteAsync(tripPath + "/deliveries/" + Uri.EscapeDataString(act.OrderId));
+                        else
+                            await _api.PostAsync<TripView>(tripPath + "/end", act.End!);
                     }
                     else if (record.Kind == KindVisit)
                     {
@@ -207,6 +231,10 @@ public sealed class OfflineSync
     public Task<SalesBootstrap?> GetCachedBootstrapAsync() => _browser.GetJsonAsync<SalesBootstrap>(BootKey);
 
     public Task SaveBootstrapAsync(SalesBootstrap boot) => _browser.SetJsonAsync(BootKey, boot);
+    /// <summary>Last Delivery Trip screen data, for use offline.</summary>
+    public Task<TripBootstrap?> GetCachedTripBootAsync() => _browser.GetJsonAsync<TripBootstrap>(TripBootKey);
+
+    public Task SaveTripBootAsync(TripBootstrap boot) => _browser.SetJsonAsync(TripBootKey, boot);
 
     /// <summary>The date (yyyy-MM-dd) attendance was last captured on this phone.</summary>
     public async Task<string> GetLocalAttendanceDateAsync() => await _browser.GetItemAsync(AttendanceKey) ?? "";

@@ -61,6 +61,7 @@
                 <option value="">All roles</option>
                 <option value="@Roles.Sales">Salespeople</option>
                 <option value="@Roles.Bill">Billing staff</option>
+                <option value="@Roles.Driver">Drivers</option>
             </select>
             <select style="max-width:170px" @bind="statusFilter">
                 <option value="">Everyone</option>
@@ -158,6 +159,7 @@
     {
         Roles.Sales => "Salesperson",
         Roles.Bill => "Billing",
+        Roles.Driver => "Driver",
         Roles.Admin => "Administrator",
         _ => role
     };

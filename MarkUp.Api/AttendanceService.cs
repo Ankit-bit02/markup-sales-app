@@ -50,8 +50,7 @@ public sealed class AttendanceService
 
         // Active field staff, plus anyone who signed in that day even if since deactivated.
         var userIds = m.Users.Values
-            .Where(u => u.IsActive && (u.Role == Roles.Sales || u.Role == Roles.Bill))
-            .Select(u => u.Id)
+            .Where(u => u.IsActive && (u.Role == Roles.Sales || u.Role == Roles.Bill || u.Role == Roles.Driver)).Select(u => u.Id)
             .Union(records.Keys)
             .ToList();
 
@@ -107,15 +106,15 @@ public sealed class AttendanceController : ControllerBase
         _clock = clock;
     }
 
-    /// <summary>First sign-in of the day for Sales and Bill. Bill may send NoGps when location is refused.</summary>
+    /// <summary>First sign-in of the day for Sales, Bill and Driver. Bill and Driver may send NoGps when location is refused.</summary>
     [HttpPost]
-    [Authorize(Roles = Roles.Sales + "," + Roles.Bill)]
+    [Authorize(Roles = Roles.Sales + "," + Roles.Bill + "," + Roles.Driver)]
     public async Task<ActionResult<AttendanceResult>> Mark([FromBody] AttendanceRequest req) =>
-        Ok(await _sales.MarkAttendanceAsync(User.UserId(), req, allowNoGps: User.Role() == Roles.Bill));
+        Ok(await _sales.MarkAttendanceAsync(User.UserId(), req, allowNoGps: User.Role() is Roles.Bill or Roles.Driver));
 
     /// <summary>Has the signed-in user marked attendance today?</summary>
     [HttpGet("me")]
-    [Authorize(Roles = Roles.Sales + "," + Roles.Bill)]
+    [Authorize(Roles = Roles.Sales + "," + Roles.Bill + "," + Roles.Driver)]
     public async Task<ActionResult<AttendanceResult>> Me() => Ok(await _attendance.TodayAsync(User.UserId()));
 
     /// <summary>GET /api/attendance/daily?date=yyyy-MM-dd (Admin). Defaults to today.</summary>

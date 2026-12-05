@@ -1,0 +1,60 @@
+﻿@page "/admin/vehicles"
+@inject AuthSession Auth
+
+<PageTitle>Vehicles - MARK_UP</PageTitle>
+
+<RoleGuard Allow="@Roles.Admin">
+    <PageHeader Title="Vehicles" Subtitle="Delivery vehicles. A salesperson or driver picks one when starting a delivery trip." IconName="truck" />
+
+    <MasterList TItem="Vehicle" Title="All vehicles" ItemName="vehicle" ItemNamePlural="vehicles" IconName="truck"
+                ApiPath="api/masters/vehicles"
+                SearchText='@(v => $"{v.Number} {v.Name} {v.Type} {v.Notes}")'
+                Sort="@(l => l.OrderBy(v => v.Number))">
+        <HeaderCells>
+            <th>Vehicle number</th>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Notes</th>
+        </HeaderCells>
+        <RowCells Context="v">
+            <td class="cell-title">@v.Number</td>
+            <td>@v.Name</td>
+            <td>
+                @if (!string.IsNullOrWhiteSpace(v.Type))
+                {
+                    <span class="badge badge-info no-dot">@v.Type</span>
+                }
+            </td>
+            <td class="muted">@v.Notes</td>
+        </RowCells>
+        <FormFields Context="v">
+            <label class="field">
+                <span class="field-label req">Vehicle number</span>
+                <InputText @bind-Value="v.Number" maxlength="20" style="text-transform:uppercase" placeholder="e.g. BA 2 KHA 1234" />
+                <span class="hint">Number plate. Must be unique.</span>
+                <ValidationMessage For="() => v.Number" />
+            </label>
+            <label class="field">
+                <span class="field-label">Name</span>
+                <InputText @bind-Value="v.Name" maxlength="60" placeholder="e.g. Tata Ace 1" />
+                <ValidationMessage For="() => v.Name" />
+            </label>
+            <label class="field">
+                <span class="field-label">Type</span>
+                <InputText @bind-Value="v.Type" maxlength="30" list="vehicle-types" placeholder="e.g. Pickup" />
+                <datalist id="vehicle-types">
+                    <option value="Pickup"></option>
+                    <option value="Van"></option>
+                    <option value="Truck"></option>
+                    <option value="Bike"></option>
+                </datalist>
+                <ValidationMessage For="() => v.Type" />
+            </label>
+            <label class="field full">
+                <span class="field-label">Notes</span>
+                <InputTextArea @bind-Value="v.Notes" rows="2" placeholder="Optional, e.g. owner, insurance renewal month" />
+                <ValidationMessage For="() => v.Notes" />
+            </label>
+        </FormFields>
+    </MasterList>
+</RoleGuard>

@@ -4,16 +4,32 @@
 @inject AuthSession Auth
 @inject IJSRuntime JS
 @inject ToastService Toast
+@inject ConfirmService Confirm
 
 <PageTitle>Live Map - MARK_UP</PageTitle>
 
 <RoleGuard Allow="@Roles.Admin">
-    <PageHeader Title="Live Map" Subtitle="Where salespeople are now, and the route they took on any day." IconName="map">
+    <PageHeader Title="Live Map" Subtitle="Where salespeople and delivery vehicles are now, and the routes they took." IconName="map">
         <Actions>
             @if (tab == "live")
             {
                 <label class="check small"><input type="checkbox" @bind="autoRefresh" /> Auto refresh (1 min)</label>
                 <button class="btn" disabled="@busy" @onclick="() => LoadLiveAsync(fitAll: false)">
+                    @if (busy)
+                    {
+                        <span class="spinner"></span>
+                    }
+                    else
+                    {
+                        <Icon Name="refresh" />
+                    }
+                    <span>Refresh</span>
+                </button>
+            }
+            else if (tab == "vehicles")
+            {
+                <label class="check small"><input type="checkbox" @bind="autoRefresh" /> Auto refresh (1 min)</label>
+                <button class="btn" disabled="@busy" @onclick="RefreshVehiclesAsync">
                     @if (busy)
                     {
                         <span class="spinner"></span>
@@ -31,6 +47,7 @@
     <div class="tabs">
         <button class='@(tab == "live" ? "active" : "")' @onclick='() => SwitchTabAsync("live")'><Icon Name="map-pin" Class="sm" /> Live now</button>
         <button class='@(tab == "route" ? "active" : "")' @onclick='() => SwitchTabAsync("route")'><Icon Name="route" Class="sm" /> Route by day</button>
+        <button class='@(tab == "vehicles" ? "active" : "")' @onclick='() => SwitchTabAsync("vehicles")'><Icon Name="truck" Class="sm" /> Vehicles</button>
     </div>
 
     <Alert Kind="error" Message="@error" />
@@ -48,6 +65,20 @@
                     <span><i class="lg-dot live"></i> Tracking now</span>
                     <span><i class="lg-dot recent"></i> Seen in last 30 min</span>
                     <span><i class="lg-dot stale"></i> Older</span>
+                }
+                else if (tab == "vehicles")
+                {
+                    if (tripRoute == null)
+                    {
+                        <span><i class="lg-dot truck"></i> Vehicle tracking now</span>
+                        <span><i class="lg-dot stale"></i> No recent signal</span>
+                    }
+                    else
+                    {
+                        <span><i class="lg-line trip"></i> Trip route</span>
+                        <span><i class="lg-line gap"></i> Not tracked (app closed)</span>
+                        <span><i class="lg-dot stop"></i> Delivered</span>
+                    }
                 }
                 else
                 {
@@ -128,6 +159,178 @@
                     }
                 </div>
                 <p class="muted small">Locations are recorded only while a salesperson has started the beat and keeps the app open.</p>
+            }
+            else if (tab == "vehicles")
+            {
+                if (tripRoute == null)
+                {
+                    <div class="card">
+                        <div class="card-header">
+                            <h3><Icon Name="truck" /> On the road</h3>
+                            @if (vehicles != null)
+                            {
+                                <span class="count">@vehicles.Count running</span>
+                            }
+                            <span class="spacer"></span>
+                            @if (lastLoaded != null)
+                            {
+                                <span class="muted small">Updated @lastLoaded</span>
+                            }
+                        </div>
+                        @if (vehicles == null)
+                        {
+                            <div class="loading"><span class="spinner"></span> Loading...</div>
+                        }
+                        else if (vehicles.Count == 0)
+                        {
+                            <EmptyState IconName="truck" Title="No vehicle on a trip" Text="Vehicles appear here when a salesperson or driver starts a delivery trip." />
+                        }
+                        else
+                        {
+                            <div class="people-list">
+                                @foreach (var v in vehicles)
+                                {
+                                    <div class="person" @key="v.TripId">
+                                        <span class='avatar @(v.IsTracking ? "" : "light")'><Icon Name="truck" Class="sm" /></span>
+                                        <div class="person-text">
+                                            <b>@v.VehicleNumber</b>
+                                            <div class="small">
+                                                @if (v.IsTracking)
+                                                {
+                                                    <span class="badge badge-success">Tracking</span>
+                                                }
+                                                else if (v.HasLocation)
+                                                {
+                                                    <span class="badge badge-muted">Seen @v.LastSeen · @Ago(v.MinutesAgo)</span>
+                                                }
+                                                else
+                                                {
+                                                    <span class="badge badge-warning">No location yet</span>
+                                                }
+                                            </div>
+                                            <div class="muted small">
+                                                @PeopleText(v.DriverName, v.SalesName) · since @v.StartTime · @v.DeliveredCount delivered
+                                            </div>
+                                        </div>
+                                        <div class="person-actions">
+                                            @if (v.HasLocation)
+                                            {
+                                                <button class="btn btn-sm btn-icon" title="Show on map" @onclick="() => FocusVehicleAsync(v)"><Icon Name="map-pin" Class="sm" /></button>
+                                            }
+                                            <button class="btn btn-sm" title="Trip route" @onclick="() => OpenTripAsync(v.TripId)"><Icon Name="route" Class="sm" /> Route</button>
+                                            <button class="btn btn-sm btn-outline-danger" title="End this trip" @onclick="() => EndTripAsync(v)"><Icon Name="x-circle" Class="sm" /></button>
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+
+                    <div class="card">
+                        <div class="card-header">
+                            <h3><Icon Name="calendar" /> Trips by day</h3>
+                            <span class="spacer"></span>
+                            <input type="date" style="max-width:160px" max="@Fmt.Date(Fmt.Today())" @bind="tripDate" @bind:after="LoadTripsAsync" />
+                        </div>
+                        @if (trips == null)
+                        {
+                            <div class="loading"><span class="spinner"></span> Loading...</div>
+                        }
+                        else if (trips.Count == 0)
+                        {
+                            <EmptyState IconName="truck" Title="No trips" Text="No delivery trip was started on this day." />
+                        }
+                        else
+                        {
+                            <div class="people-list">
+                                @foreach (var t in trips)
+                                {
+                                    <div class="person" @key="t.Id">
+                                        <div class="person-text">
+                                            <b>@t.VehicleNumber</b>
+                                            <div class="small">
+                                                @if (t.Status == TripStatus.Active)
+                                                {
+                                                    <span class="badge badge-success">Running</span>
+                                                }
+                                                else
+                                                {
+                                                    <span class="badge badge-muted">@t.StartTime – @t.EndTime · @t.DistanceKm km</span>
+                                                }
+                                            </div>
+                                            <div class="muted small">@PeopleText(t.DriverName, t.SalesName) · @t.DeliveredCount delivered</div>
+                                        </div>
+                                        <div class="person-actions">
+                                            <button class="btn btn-sm" @onclick="() => OpenTripAsync(t.Id)"><Icon Name="route" Class="sm" /> Route</button>
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                    <p class="muted small">Vehicle locations are recorded only during a delivery trip, while the app is open on the phone in the vehicle.</p>
+                }
+                else
+                {
+                    <div class="card">
+                        <div class="card-header">
+                            <button class="btn btn-ghost btn-sm" @onclick="CloseTripAsync"><Icon Name="chevron-left" Class="sm" /> Back</button>
+                            <h3><Icon Name="truck" /> @tripRoute.Trip.VehicleNumber</h3>
+                            <span class="spacer"></span>
+                            @if (tripRoute.Trip.Status == TripStatus.Active)
+                            {
+                                <span class="badge badge-success">Running</span>
+                            }
+                        </div>
+                        <div class="card-body">
+                            <div class="report-meta">
+                                <div class="meta-chip highlight"><span>Distance</span><b>@tripRoute.DistanceKm km</b></div>
+                                <div class="meta-chip"><span>Tracked</span><b>@Hours(tripRoute.TrackedMinutes)</b></div>
+                                <div class="meta-chip"><span>Started</span><b>@Fmt.Date(tripRoute.Trip.Date) @tripRoute.Trip.StartTime</b></div>
+                                <div class="meta-chip"><span>Ended</span><b>@(string.IsNullOrEmpty(tripRoute.Trip.EndTime) ? "–" : tripRoute.Trip.EndTime)</b></div>
+                                <div class="meta-chip"><span>Driver</span><b>@(string.IsNullOrEmpty(tripRoute.Trip.DriverName) ? "–" : tripRoute.Trip.DriverName)</b></div>
+                                <div class="meta-chip"><span>Salesperson</span><b>@(string.IsNullOrEmpty(tripRoute.Trip.SalesName) ? "–" : tripRoute.Trip.SalesName)</b></div>
+                                <div class="meta-chip"><span>Delivered</span><b>@tripRoute.Deliveries.Count</b></div>
+                            </div>
+                            @if (tripRoute.Points.Count == 0)
+                            {
+                                <Alert Kind="info" Class="compact mt-2 mb-0">No route recorded yet: the app was closed in the vehicle, or points have not been sent yet.</Alert>
+                            }
+                            @if (!string.IsNullOrEmpty(tripRoute.Trip.Note))
+                            {
+                                <p class="muted small mt-1 mb-0">Note: @tripRoute.Trip.Note</p>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-header">
+                            <h3><Icon Name="package" /> Deliveries</h3>
+                            <span class="count">@tripRoute.Deliveries.Count</span>
+                        </div>
+                        @if (tripRoute.Deliveries.Count == 0)
+                        {
+                            <EmptyState IconName="package" Title="No deliveries" Text="No order was tapped Delivered on this trip." />
+                        }
+                        else
+                        {
+                            <div class="people-list">
+                                @for (var i = 0; i < tripRoute.Deliveries.Count; i++)
+                                {
+                                    var d = tripRoute.Deliveries[i];
+                                    var index = i;
+                                    <div class="person stop-row" @onclick="() => FocusDeliveryAsync(index, d)">
+                                        <span class="stop-no ok">@(i + 1)</span>
+                                        <div class="person-text">
+                                            <b>@d.PartyName</b>
+                                            <div class="muted small">@d.Time · Order @d.OrderNo · NPR @Fmt.Money(d.TotalValue)</div>
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
             }
             else
             {
@@ -261,6 +464,11 @@
 
     private int ShopsWithoutGps => route?.Parties.Count(p => p.Lat == null) ?? 0;
 
+    private List<LiveVehicle>? vehicles;
+    private List<TripView>? trips;
+    private DateOnly tripDate = Fmt.Today();
+    private TripRouteView? tripRoute;
+
     protected override async Task OnInitializedAsync()
     {
         if (!Auth.IsInRole(Roles.Admin)) return;
@@ -283,7 +491,9 @@
         await LoadLiveAsync(fitAll: true);
         timer = new Timer(_ => InvokeAsync(async () =>
         {
-            if (autoRefresh && tab == "live" && !busy) await LoadLiveAsync(fitAll: false);
+            if (!autoRefresh || busy) return;
+            if (tab == "live") await LoadLiveAsync(fitAll: false);
+            else if (tab == "vehicles" && tripRoute == null) await LoadVehiclesAsync(fitAll: false);
         }), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
     }
 
@@ -293,6 +503,11 @@
         tab = next;
         error = null;
         if (tab == "live") await LoadLiveAsync(fitAll: true);
+        else if (tab == "vehicles")
+        {
+            if (tripRoute != null) await DrawTripAsync();
+            else await RefreshVehiclesAsync();
+        }
         else if (route != null) await DrawRouteAsync();
         else if (mapReady) await JS.InvokeVoidAsync("markup.mapShowLive", MapId, new List<LiveLocation>(), false);
     }
@@ -364,6 +579,117 @@
     {
         if (mapReady && (stop.Lat != 0 || stop.Lng != 0))
             await JS.InvokeVoidAsync("markup.mapFocus", MapId, $"stop-{index}", stop.Lat, stop.Lng);
+    }
+
+    // ------------------------------------------------------------------ Vehicles (delivery trips)
+
+    private async Task RefreshVehiclesAsync()
+    {
+        await LoadVehiclesAsync(fitAll: true);
+        await LoadTripsAsync();
+    }
+
+    private async Task LoadVehiclesAsync(bool fitAll)
+    {
+        busy = true;
+        StateHasChanged();
+        try
+        {
+            vehicles = await Api.GetAsync<List<LiveVehicle>>("api/trips/live");
+            vehicles = vehicles.OrderByDescending(v => v.IsTracking).ThenBy(v => v.VehicleNumber).ToList();
+            lastLoaded = DateTime.Now.ToString("HH:mm");
+            error = null;
+            if (mapReady && tab == "vehicles" && tripRoute == null)
+                await JS.InvokeVoidAsync("markup.mapShowVehicles", MapId, vehicles, fitAll);
+        }
+        catch (ApiException ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadTripsAsync()
+    {
+        try
+        {
+            trips = await Api.GetAsync<List<TripView>>("api/trips?date=" + Fmt.Date(tripDate));
+        }
+        catch (ApiException ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private async Task OpenTripAsync(string tripId)
+    {
+        busy = true;
+        error = null;
+        try
+        {
+            tab = "vehicles";
+            tripRoute = await Api.GetAsync<TripRouteView>("api/trips/" + Uri.EscapeDataString(tripId) + "/route");
+            await DrawTripAsync();
+        }
+        catch (ApiException ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task CloseTripAsync()
+    {
+        tripRoute = null;
+        await LoadVehiclesAsync(fitAll: true);
+    }
+
+    private async Task DrawTripAsync()
+    {
+        if (mapReady && tripRoute != null) await JS.InvokeVoidAsync("markup.mapShowTrip", MapId, tripRoute);
+    }
+
+    private async Task FocusVehicleAsync(LiveVehicle v)
+    {
+        if (mapReady) await JS.InvokeVoidAsync("markup.mapFocus", MapId, "trip-" + v.TripId, v.Lat, v.Lng);
+    }
+
+    private async Task FocusDeliveryAsync(int index, TripDelivery d)
+    {
+        if (mapReady && (d.Lat != 0 || d.Lng != 0))
+            await JS.InvokeVoidAsync("markup.mapFocus", MapId, $"dlv-{index}", d.Lat, d.Lng);
+    }
+
+    /// <summary>Office ends a trip someone forgot to close.</summary>
+    private async Task EndTripAsync(LiveVehicle v)
+    {
+        var ok = await Confirm.AskAsync("End this trip?",
+            $"{v.VehicleNumber} ({PeopleText(v.DriverName, v.SalesName)}) will be marked ended now. Use this only when the trip was forgotten on the phone.",
+            "End trip", danger: true);
+        if (!ok) return;
+        try
+        {
+            await Api.PostAsync<TripView>("api/trips/" + Uri.EscapeDataString(v.TripId) + "/end", new EndTripRequest());
+            Toast.Success($"{v.VehicleNumber}: trip ended.");
+            await RefreshVehiclesAsync();
+        }
+        catch (ApiException ex)
+        {
+            Toast.Error(ex.Message, "Could not end the trip");
+        }
+    }
+
+    private static string PeopleText(string driver, string sales)
+    {
+        var parts = new[] { driver, sales }.Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+        return parts.Count == 0 ? "No names" : string.Join(" + ", parts);
     }
 
     private static string Ago(int minutes)

@@ -1,0 +1,675 @@
+﻿@page "/trip"
+@implements IDisposable
+@inject ApiClient Api
+@inject AuthSession Auth
+@inject Browser Browser
+@inject OfflineSync Sync
+@inject TrackingClient Tracking
+@inject ToastService Toast
+@inject ConfirmService Confirm
+
+<PageTitle>Delivery Trip - MARK_UP</PageTitle>
+
+<RoleGuard Allow="@Roles.SalesOrDriver">
+    <PageHeader Title="Delivery Trip" Subtitle="Track the delivery vehicle and mark billed orders delivered." IconName="truck">
+        <Actions>
+            <button class="btn" disabled="@loading" @onclick="LoadAsync">
+                @if (loading)
+                {
+                    <span class="spinner"></span>
+                }
+                else
+                {
+                    <Icon Name="refresh" />
+                }
+                <span>Refresh</span>
+            </button>
+        </Actions>
+    </PageHeader>
+
+    @if (offline)
+    {
+        <Alert Kind="warning" Title="Working offline">Showing the trip data saved on this phone. Deliveries and End trip are sent when you are back online.</Alert>
+    }
+    <Alert Kind="error" Message="@error" />
+
+    @if (boot == null && loading)
+    {
+        <div class="card"><div class="loading"><span class="spinner"></span> Loading...</div></div>
+    }
+    else if (boot != null && trip == null)
+    {
+        @* ---------------- Start a trip ---------------- *@
+        <div class="card">
+            <div class="card-header">
+                <h2><Icon Name="truck" /> Start a delivery trip</h2>
+            </div>
+            <div class="card-body">
+                @if (boot.Vehicles.Count == 0)
+                {
+                    <EmptyState IconName="truck" Title="No vehicles yet" Text="Ask the office to add the delivery vehicles first (Admin → Vehicles)." />
+                }
+                else
+                {
+                    <div class="form-grid cols-3">
+                        <label class="field">
+                            <span class="field-label req">Vehicle</span>
+                            <select @bind="vehicleId">
+                                <option value="">Select vehicle...</option>
+                                @foreach (var v in boot.Vehicles)
+                                {
+                                    <option value="@v.Id" disabled="@(!string.IsNullOrEmpty(v.BusyWith))">
+                                        @(VehicleText(v) + (string.IsNullOrEmpty(v.BusyWith) ? "" : " (on trip with " + v.BusyWith + ")"))
+                                    </option>
+                                }
+                            </select>
+                        </label>
+                        @if (IsDriver)
+                        {
+                            <label class="field">
+                                <span class="field-label">Salesperson with you</span>
+                                <select @bind="salesId">
+                                    <option value="">No salesperson</option>
+                                    @foreach (var s in boot.Salespeople)
+                                    {
+                                        <option value="@s.Id">@s.Name</option>
+                                    }
+                                </select>
+                            </label>
+                        }
+                        else
+                        {
+                            <label class="field">
+                                <span class="field-label">Driver</span>
+                                <select @bind="driverId">
+                                    <option value="">I am driving / no driver account</option>
+                                    @foreach (var d in boot.Drivers)
+                                    {
+                                        <option value="@d.Id">@d.Name</option>
+                                    }
+                                </select>
+                            </label>
+                        }
+                    </div>
+                    <Alert Kind="error" Class="compact mt-2" Message="@startError" />
+                    <p class="muted small mt-2 mb-0">
+                        @boot.Orders.Count(o => !o.Delivered) billed order(s) waiting for delivery.
+                        The route is recorded while this app is open, until you tap End trip.
+                    </p>
+                }
+            </div>
+            @if (boot.Vehicles.Count > 0)
+            {
+                <div class="card-footer">
+                    <button class="btn btn-primary" disabled="@busy" @onclick="StartTripAsync">
+                        @if (busy)
+                        {
+                            <span class="spinner"></span>
+                        }
+                        else
+                        {
+                            <Icon Name="truck" />
+                        }
+                        <span>Start trip</span>
+                    </button>
+                </div>
+            }
+        </div>
+    }
+    else if (boot != null && trip != null)
+    {
+        @* ---------------- Running trip ---------------- *@
+        <div class='card track-card @(TrackingThisTrip ? "on" : "")'>
+            <div class="status-card">
+                @if (TrackingThisTrip)
+                {
+                    <span class="status-icon ok"><span class="pulse-dot"></span></span>
+                    <div class="status-text">
+                        <b>Trip running · @trip.VehicleNumber</b>
+                        <span>
+                            Since @trip.StartTime · last point @(Tracking.LastPointAt?.ToString("HH:mm") ?? "–")
+                            @if (Tracking.Waiting > 0)
+                            {
+                                <text> · @Tracking.Waiting waiting to send</text>
+                            }
+                        </span>
+                    </div>
+                }
+                else
+                {
+                    <span class="status-icon wait"><Icon Name="alert" Class="lg" /></span>
+                    <div class="status-text">
+                        <b>Trip running · @trip.VehicleNumber</b>
+                        <span>This phone is not recording the route. Tap Track on this phone if you are in the vehicle.</span>
+                    </div>
+                    <button class="btn btn-primary" disabled="@busy" @onclick="ResumeTrackingAsync"><Icon Name="route" /> Track on this phone</button>
+                }
+                <button class="btn btn-outline-danger" disabled="@busy" @onclick="EndTripAsync"><Icon Name="x-circle" /> End trip</button>
+            </div>
+            <div class="trip-meta">
+                <div class="meta-chip"><span>Vehicle</span><b>@VehicleText(trip)</b></div>
+                <div class="meta-chip"><span>Driver</span><b>@(string.IsNullOrEmpty(trip.DriverName) ? "–" : trip.DriverName)</b></div>
+                <div class="meta-chip"><span>Salesperson</span><b>@(string.IsNullOrEmpty(trip.SalesName) ? "–" : trip.SalesName)</b></div>
+                <div class="meta-chip"><span>Started</span><b>@trip.Date.ToString("dd MMM") @trip.StartTime</b></div>
+                <div class="meta-chip highlight"><span>Delivered</span><b>@DeliveredOnTrip</b></div>
+            </div>
+            @if (TrackingThisTrip)
+            {
+                <div style="padding:0 18px 14px">
+                    <Alert Kind="warning" Class="compact" Message="@Tracking.LastError" />
+                    <Alert Kind="info" Class="compact mb-0">
+                        Keep this app open on screen. Tracking pauses when the phone is locked or you switch to another app.
+                        @if (!Tracking.WakeLockOk)
+                        {
+                            <b> This phone cannot keep the screen on by itself; turn off auto screen lock during the trip.</b>
+                        }
+                    </Alert>
+                </div>
+            }
+        </div>
+
+        @* ---------------- Orders to deliver ---------------- *@
+        <div class="card">
+            <div class="card-header">
+                <h2><Icon Name="package" /> Billed orders</h2>
+                <span class="count">@Visible.Count()</span>
+            </div>
+            <div class="toolbar">
+                <div class="search input-icon">
+                    <Icon Name="search" />
+                    <input placeholder="Search shop, order no or beat..." @bind="search" @bind:event="oninput" />
+                </div>
+            </div>
+            <div class="card-body" style="padding-bottom:0">
+                <div class="import-filters">
+                    <button type="button" class='chip @(showDelivered ? "" : "active")' @onclick="() => { showDelivered = false; }">To deliver <b>@boot.Orders.Count(o => !o.Delivered)</b></button>
+                    <button type="button" class='chip chip-success @(showDelivered ? "active" : "")' @onclick="() => { showDelivered = true; }">Delivered on this trip <b>@DeliveredOnTrip</b></button>
+                </div>
+            </div>
+            @if (!Visible.Any())
+            {
+                <EmptyState IconName="package" Title='@(showDelivered ? "Nothing delivered yet" : "Nothing to deliver")'
+                            Text='@(showDelivered ? "Tap Delivered on an order when it is handed over." : $"No billed orders from the last {DeliverableDays} days are waiting. The trip can still run for the route only.")' />
+            }
+            else
+            {
+                <div class="dl-list">
+                    @foreach (var o in Visible)
+                    {
+                        <div class='dl-item @(o.Delivered ? "done" : "")' @key="o.Id">
+                            <div class="dl-main">
+                                <b>@o.PartyName</b>
+                                <div class="dl-sub">
+                                    @o.OrderNo · @o.Date.ToString("dd MMM")
+                                    @if (!string.IsNullOrEmpty(o.BeatName))
+                                    {
+                                        <text> · @o.BeatName</text>
+                                    }
+                                </div>
+                                @if (!string.IsNullOrEmpty(o.PartyAddress))
+                                {
+                                    <div class="dl-sub">@o.PartyAddress</div>
+                                }
+                            </div>
+                            <div class="dl-value">NPR @Fmt.Money(o.TotalValue)</div>
+                            <div class="dl-actions">
+                                @if (!string.IsNullOrEmpty(o.PartyPhone))
+                                {
+                                    <a class="btn btn-ghost btn-sm" href="tel:@o.PartyPhone" title="Call"><Icon Name="phone" Class="sm" /></a>
+                                }
+                                @if (o.PartyLat.HasValue && o.PartyLng.HasValue)
+                                {
+                                    <a class="btn btn-ghost btn-sm" href="@MapUrl(o)" target="_blank" rel="noopener" title="Directions"><Icon Name="map-pin" Class="sm" /></a>
+                                }
+                                @if (o.Delivered)
+                                {
+                                    <span class="badge badge-success"><Icon Name="check" Class="sm" /> @DeliveredTime(o)</span>
+                                    <button class="btn btn-ghost btn-sm" title="Undo" disabled="@(busyOrder == o.Id)" @onclick="() => UndoAsync(o)"><Icon Name="undo" Class="sm" /> Undo</button>
+                                }
+                                else
+                                {
+                                    <button class="btn btn-success btn-sm" disabled="@(busyOrder == o.Id)" @onclick="() => DeliverAsync(o)">
+                                        @if (busyOrder == o.Id)
+                                        {
+                                            <span class="spinner"></span>
+                                        }
+                                        else
+                                        {
+                                            <Icon Name="check" Class="sm" />
+                                        }
+                                        <span>Delivered</span>
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    }
+
+    @* ---------------- Trip records waiting to send ---------------- *@
+    @if (tripQueue.Count > 0)
+    {
+        <div class="card">
+            <div class="card-header">
+                <h3><Icon Name="upload" /> Waiting to send</h3>
+                <span class="count">@tripQueue.Count</span>
+                <span class="spacer"></span>
+                <button class="btn btn-sm" disabled="@Sync.IsSyncing" @onclick="SyncNowAsync">
+                    @if (Sync.IsSyncing)
+                    {
+                        <span class="spinner"></span>
+                        <span>Sending...</span>
+                    }
+                    else
+                    {
+                        <Icon Name="send" Class="sm" />
+                        <span>Send now</span>
+                    }
+                </button>
+            </div>
+            <div class="card-body">
+                @if (!string.IsNullOrEmpty(Sync.LastMessage))
+                {
+                    <Alert Kind="warning" Class="compact" Message="@Sync.LastMessage" />
+                }
+                @foreach (var q in tripQueue)
+                {
+                    <div class="queue-item" @key="q.Id">
+                        <span class='status-icon @(string.IsNullOrEmpty(q.Error) ? "wait" : "err")' style="width:32px;height:32px">
+                            <Icon Name='@(string.IsNullOrEmpty(q.Error) ? "clock" : "alert")' Class="sm" />
+                        </span>
+                        <div class="q-text">
+                            <div>@q.Label</div>
+                            <small>Saved @(q.CreatedAt.ToString("yyyy-MM-dd HH:mm"))</small>
+                            @if (!string.IsNullOrEmpty(q.Error))
+                            {
+                                <Alert Kind="error" Class="compact mt-1" Title="Not accepted" Message="@q.Error" />
+                                <div class="actions">
+                                    <button class="btn btn-sm" @onclick="() => RetryAsync(q.Id)"><Icon Name="refresh" Class="sm" /> Try again</button>
+                                    <button class="btn btn-sm btn-outline-danger" @onclick="() => RemoveQueuedAsync(q)"><Icon Name="trash" Class="sm" /> Remove</button>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    }
+</RoleGuard>
+
+@code {
+    private const int DeliverableDays = 30;
+
+    private TripBootstrap? boot;
+    private TripView? trip;
+    private List<QueuedRecord> tripQueue = new();
+    private bool loading;
+    private bool offline;
+    private bool busy;
+    private string? busyOrder;
+    private string? error;
+    private string? startError;
+    private string vehicleId = "";
+    private string driverId = "";
+    private string salesId = "";
+    private string search = "";
+    private bool showDelivered;
+
+    private bool IsDriver => Auth.Role == Roles.Driver;
+    private bool TrackingThisTrip => trip != null && Tracking.TripId == trip.Id;
+    private int DeliveredOnTrip => boot?.Orders.Count(o => o.Delivered) ?? 0;
+
+    private IEnumerable<DeliverableOrder> Visible => (boot?.Orders ?? new List<DeliverableOrder>())
+        .Where(o => o.Delivered == showDelivered)
+        .Where(o => string.IsNullOrWhiteSpace(search)
+                    || o.PartyName.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || o.OrderNo.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || o.BeatName.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsTripKind(string kind) =>
+        kind is OfflineSync.KindTripDeliver or OfflineSync.KindTripUndo or OfflineSync.KindTripEnd;
+
+    private static string VehicleText(TripVehicle v) => string.IsNullOrWhiteSpace(v.Name) ? v.Number : $"{v.Number} · {v.Name}";
+
+    private static string VehicleText(TripView t) => string.IsNullOrWhiteSpace(t.VehicleName) ? t.VehicleNumber : $"{t.VehicleNumber} · {t.VehicleName}";
+
+    private static string DeliveredTime(DeliverableOrder o) => o.DeliveredAt.Length >= 16 ? o.DeliveredAt[11..16] : "Delivered";
+
+    private static string MapUrl(DeliverableOrder o) =>
+        FormattableString.Invariant($"https://www.google.com/maps/dir/?api=1&destination={o.PartyLat:0.000000},{o.PartyLng:0.000000}");
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!Auth.IsLoggedIn || Auth.MustChangePassword || !Auth.IsInRole(Roles.Sales, Roles.Driver)) return;
+        Sync.Changed += OnSyncChanged;
+        Tracking.Changed += OnTrackingChanged;
+        await Tracking.ResumeAsync();
+        await LoadAsync();
+    }
+
+    // ------------------------------------------------------------------ Load
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        error = null;
+        try
+        {
+            boot = await Api.GetAsync<TripBootstrap>("api/trips/bootstrap");
+            offline = false;
+            await Sync.SaveTripBootAsync(boot);
+        }
+        catch (ApiException ex) when (ex.IsTransient)
+        {
+            boot = await Sync.GetCachedTripBootAsync();
+            offline = true;
+            if (boot == null) error = "You are offline and this phone has no saved trip data yet. Connect to the internet once.";
+        }
+        catch (ApiException ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            loading = false;
+        }
+
+        await ApplyQueueAsync();
+        await ReconcileTrackingAsync();
+    }
+
+    /// <summary>Shows deliveries, undos and End trip that are still waiting on the phone as already done.</summary>
+    private async Task ApplyQueueAsync()
+    {
+        tripQueue = (await Sync.GetQueueAsync()).Where(q => IsTripKind(q.Kind)).ToList();
+        trip = boot?.ActiveTrip;
+        if (boot == null || trip == null) return;
+
+        foreach (var q in tripQueue.Where(q => string.IsNullOrEmpty(q.Error)))
+        {
+            var act = System.Text.Json.JsonSerializer.Deserialize<TripAction>(q.Json, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+            if (act == null || act.TripId != trip.Id) continue;
+            if (q.Kind == OfflineSync.KindTripEnd)
+            {
+                trip = null;
+                boot.ActiveTrip = null;
+                return;
+            }
+            var order = boot.Orders.FirstOrDefault(o => o.Id == act.OrderId);
+            if (order == null) continue;
+            if (q.Kind == OfflineSync.KindTripDeliver)
+            {
+                order.Delivered = true;
+                order.DeliveredAt = act.Deliver?.CapturedAt.ToString("yyyy-MM-dd HH:mm") ?? "";
+            }
+            else
+            {
+                order.Delivered = false;
+                order.DeliveredAt = "";
+            }
+        }
+    }
+
+    /// <summary>Keeps this phone's trip tracking in step with the server.</summary>
+    private async Task ReconcileTrackingAsync()
+    {
+        if (offline || boot == null || !Tracking.IsTripTracking) return;
+        if (trip == null || Tracking.TripId != trip.Id)
+        {
+            // Ended by the other phone or by the office (or a different trip is running now).
+            var endQueued = tripQueue.Any(q => q.Kind == OfflineSync.KindTripEnd);
+            if (!endQueued)
+            {
+                await Tracking.EndTripAsync(addEndPoint: false);
+                Toast.Info("The trip was ended. Tracking on this phone has stopped.");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Start / resume / end
+
+    private async Task<bool> EnsureConsentAsync()
+    {
+        if (await Tracking.HasConsentAsync()) return true;
+        var agreed = await Confirm.AskAsync("Track this trip?",
+            "While the trip runs, this phone's location is recorded about every minute and shown to the office, until you tap End trip. It is not recorded at any other time.",
+            "I agree, start");
+        if (agreed) await Tracking.SaveConsentAsync();
+        return agreed;
+    }
+
+    private async Task StartTripAsync()
+    {
+        startError = null;
+        if (string.IsNullOrEmpty(vehicleId))
+        {
+            startError = "Select the vehicle.";
+            return;
+        }
+        if (!await EnsureConsentAsync()) return;
+        if (!await Browser.IsOnlineAsync())
+        {
+            startError = "Starting a trip needs internet. Connect once, start the trip, then deliveries work offline too.";
+            return;
+        }
+
+        busy = true;
+        try
+        {
+            var geo = await Browser.GetLocationAsync();
+            if (!geo.Ok)
+            {
+                startError = geo.Error ?? "Could not get your location.";
+                return;
+            }
+
+            var req = new StartTripRequest
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                VehicleId = vehicleId,
+                DriverUserId = IsDriver ? "" : driverId,
+                SalesUserId = IsDriver ? salesId : "",
+                CapturedAt = Fmt.LocalNow(),
+                Lat = geo.Lat,
+                Lng = geo.Lng
+            };
+            var started = await Api.PostAsync<TripView>("api/trips", req);
+            await Tracking.StartTripAsync(started.Id, geo.Lat, geo.Lng, geo.Accuracy);
+            Toast.Success($"{started.VehicleNumber}: the route is being recorded. Keep this app open.", "Trip started");
+            vehicleId = driverId = salesId = "";
+            await LoadAsync();
+        }
+        catch (ApiException ex)
+        {
+            startError = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ResumeTrackingAsync()
+    {
+        if (trip == null || !await EnsureConsentAsync()) return;
+        busy = true;
+        try
+        {
+            var err = await Tracking.ResumeTripAsync(trip.Id);
+            if (err != null) Toast.Error(err, "Could not start tracking");
+            else Toast.Success("This phone is now recording the trip route.", "Tracking on");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task EndTripAsync()
+    {
+        if (trip == null || boot == null) return;
+        var waiting = boot.Orders.Count(o => !o.Delivered);
+        var ok = await Confirm.AskAsync("End trip?",
+            $"{DeliveredOnTrip} order(s) marked delivered on this trip" + (waiting > 0 ? $", {waiting} still waiting." : ".") + " Route tracking will stop.",
+            "End trip");
+        if (!ok) return;
+
+        busy = true;
+        try
+        {
+            var (lat, lng) = await PositionAsync();
+            var act = new TripAction
+            {
+                TripId = trip.Id,
+                End = new EndTripRequest { CapturedAt = Fmt.LocalNow(), Lat = lat, Lng = lng }
+            };
+            await Sync.EnqueueAsync(OfflineSync.KindTripEnd, Guid.NewGuid().ToString("N"), act, $"End trip {trip.VehicleNumber}");
+            if (Tracking.TripId == trip.Id) await Tracking.EndTripAsync();
+
+            trip = null;
+            boot.ActiveTrip = null;
+            await Sync.SaveTripBootAsync(boot);
+            Toast.Success("Trip ended. Tracking is off.");
+            await SyncNowAsync();
+            if (await Browser.IsOnlineAsync()) await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Toast.Error(ex.Message, "Could not end the trip");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // ------------------------------------------------------------------ Delivered / undo
+
+    private async Task DeliverAsync(DeliverableOrder o)
+    {
+        if (trip == null || boot == null) return;
+        busyOrder = o.Id;
+        try
+        {
+            var now = Fmt.LocalNow();
+            // Undo of this order still waiting on the phone: just drop it.
+            if (!await DropQueuedAsync(OfflineSync.KindTripUndo, o.Id))
+            {
+                var (lat, lng) = await PositionAsync();
+                var act = new TripAction
+                {
+                    TripId = trip.Id,
+                    OrderId = o.Id,
+                    Deliver = new DeliveryRequest { OrderId = o.Id, CapturedAt = now, Lat = lat, Lng = lng }
+                };
+                await Sync.EnqueueAsync(OfflineSync.KindTripDeliver, Guid.NewGuid().ToString("N"), act, $"Delivered {o.OrderNo} · {o.PartyName}");
+            }
+            o.Delivered = true;
+            o.DeliveredAt = now.ToString("yyyy-MM-dd HH:mm");
+            await Sync.SaveTripBootAsync(boot);
+            Toast.Success($"{o.OrderNo} · {o.PartyName}", "Delivered");
+            _ = SyncNowAsync();
+        }
+        catch (Exception ex)
+        {
+            Toast.Error(ex.Message, "Could not save");
+        }
+        finally
+        {
+            busyOrder = null;
+        }
+    }
+
+    private async Task UndoAsync(DeliverableOrder o)
+    {
+        if (trip == null || boot == null) return;
+        var ok = await Confirm.AskAsync("Undo delivery?", $"{o.OrderNo} · {o.PartyName} will go back to \"To deliver\".", "Undo");
+        if (!ok) return;
+        busyOrder = o.Id;
+        try
+        {
+            // Delivery still waiting on the phone: just drop it.
+            if (!await DropQueuedAsync(OfflineSync.KindTripDeliver, o.Id))
+            {
+                var act = new TripAction { TripId = trip.Id, OrderId = o.Id };
+                await Sync.EnqueueAsync(OfflineSync.KindTripUndo, Guid.NewGuid().ToString("N"), act, $"Undo delivery {o.OrderNo} · {o.PartyName}");
+            }
+            o.Delivered = false;
+            o.DeliveredAt = "";
+            await Sync.SaveTripBootAsync(boot);
+            _ = SyncNowAsync();
+        }
+        catch (Exception ex)
+        {
+            Toast.Error(ex.Message, "Could not save");
+        }
+        finally
+        {
+            busyOrder = null;
+        }
+    }
+
+    /// <summary>Removes a not-yet-sent record of this kind for the order. True when one was removed.</summary>
+    private async Task<bool> DropQueuedAsync(string kind, string orderId)
+    {
+        var opts = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+        foreach (var q in (await Sync.GetQueueAsync()).Where(q => q.Kind == kind && string.IsNullOrEmpty(q.Error)))
+        {
+            var act = System.Text.Json.JsonSerializer.Deserialize<TripAction>(q.Json, opts);
+            if (act?.OrderId != orderId || act.TripId != trip?.Id) continue;
+            await Sync.RemoveAsync(q.Id);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>The last tracked point if recent, otherwise a fresh GPS reading (0,0 when unavailable).</summary>
+    private async Task<(double Lat, double Lng)> PositionAsync()
+    {
+        if (Tracking.LastPointAt is { } at && TimeSpan.FromMinutes(3) >= Fmt.LocalNow() - at
+            && Tracking.LastLat is { } la && Tracking.LastLng is { } ln)
+            return (la, ln);
+        var geo = await Browser.GetLocationAsync();
+        return geo.Ok ? (geo.Lat, geo.Lng) : (0, 0);
+    }
+
+    // ------------------------------------------------------------------ Queue
+
+    private async Task SyncNowAsync()
+    {
+        await Sync.SyncAsync();
+        tripQueue = (await Sync.GetQueueAsync()).Where(q => IsTripKind(q.Kind)).ToList();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task RetryAsync(string id)
+    {
+        await Sync.RetryAsync(id);
+        await LoadAsync();
+    }
+
+    private async Task RemoveQueuedAsync(QueuedRecord q)
+    {
+        var ok = await Confirm.AskAsync("Remove this record?", $"\"{q.Label}\" will not be sent.", "Remove", danger: true);
+        if (!ok) return;
+        await Sync.RemoveAsync(q.Id);
+        await LoadAsync();
+        Toast.Info("Record removed.");
+    }
+
+    private void OnSyncChanged() => _ = InvokeAsync(async () =>
+    {
+        tripQueue = (await Sync.GetQueueAsync()).Where(q => IsTripKind(q.Kind)).ToList();
+        StateHasChanged();
+    });
+
+    private void OnTrackingChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Sync.Changed -= OnSyncChanged;
+        Tracking.Changed -= OnTrackingChanged;
+    }
+}

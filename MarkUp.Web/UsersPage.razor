@@ -13,6 +13,7 @@
         <div class="stat"><div class="stat-label">Administrators</div><div class="stat-value">@users.Count(u => u.IsActive && u.Role == Roles.Admin)</div></div>
         <div class="stat"><div class="stat-label">Salespeople</div><div class="stat-value">@users.Count(u => u.IsActive && u.Role == Roles.Sales)</div></div>
         <div class="stat"><div class="stat-label">Billing staff</div><div class="stat-value">@users.Count(u => u.IsActive && u.Role == Roles.Bill)</div></div>
+        <div class="stat"><div class="stat-label">Drivers</div><div class="stat-value">@users.Count(u => u.IsActive && u.Role == Roles.Driver)</div></div>
     </div>
 
     <div class="card">
@@ -35,6 +36,7 @@
                 <option value="@Roles.Admin">Administrators</option>
                 <option value="@Roles.Sales">Salespeople</option>
                 <option value="@Roles.Bill">Billing staff</option>
+                <option value="@Roles.Driver">Drivers</option>
             </select>
             <label class="check"><input type="checkbox" @bind="showInactive" /> Show inactive</label>
             <span class="spacer"></span>
@@ -163,6 +165,7 @@
                                 <InputSelect @bind-Value="form.Role">
                                     <option value="@Roles.Sales">Salesperson</option>
                                     <option value="@Roles.Bill">Billing staff</option>
+                                    <option value="@Roles.Driver">Driver</option>
                                     <option value="@Roles.Admin">Administrator</option>
                                 </InputSelect>
                                 <span class="hint">@RoleHint(form.Role)</span>
@@ -245,7 +248,9 @@
     {
         Roles.Sales => "Salesperson",
         Roles.Bill => "Billing",
+        Roles.Driver => "Driver",
         Roles.Admin => "Administrator",
+
         _ => role
     };
 
@@ -253,6 +258,7 @@
     {
         Roles.Sales => "Market visits, orders and own reports.",
         Roles.Bill => "Bill or cancel orders, see all reports.",
+        Roles.Driver => "Delivery trips only: drives the vehicle and marks orders delivered.",
         Roles.Admin => "Full access, including setup and users.",
         _ => ""
     };

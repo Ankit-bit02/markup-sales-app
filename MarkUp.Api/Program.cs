@@ -51,6 +51,7 @@ builder.Services.AddSingleton<BillingService>();
 builder.Services.AddSingleton<ReportService>();
 builder.Services.AddSingleton<ReportExporter>();
 builder.Services.AddSingleton<TrackingService>();
+builder.Services.AddSingleton<TripService>();
 builder.Services.AddHostedService<TrackingCleanupService>();
 
 builder.Services.AddHttpClient(GeocodingService.HttpClientName, c =>
