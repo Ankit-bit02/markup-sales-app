@@ -1,4 +1,4 @@
-@page "/billing"
+﻿@page "/billing"
 @inject ApiClient Api
 @inject AuthSession Auth
 @inject ToastService Toast
@@ -7,7 +7,7 @@
 <PageTitle>Orders &amp; Billing - MARK_UP</PageTitle>
 
 <RoleGuard Allow="@Roles.AdminOrBill">
-    <PageHeader Title="Orders and Billing" Subtitle="Mark orders as Bill done when the bill is made. Only billed orders count as sales." IconName="receipt">
+    <PageHeader Title="Orders and Billing" Subtitle="Bill each order, lowering quantities if stock is short. Only billed orders count as sales." IconName="receipt">
         <Actions>
             <button class="btn" @onclick="LoadAsync" disabled="@loading">
                 @if (loading)
@@ -24,18 +24,18 @@
     </PageHeader>
 
     <div class="stats">
-        <div class="stat"><div class="stat-label">Today's orders</div><div class="stat-value">@(today?.Count.ToString() ?? "�")</div></div>
-        <div class="stat"><div class="stat-label">Waiting to bill today</div><div class="stat-value">@(today?.Count(o => o.Status == OrderStatus.Pending).ToString() ?? "�")</div></div>
-        <div class="stat"><div class="stat-label">Billed today</div><div class="stat-value">@(today == null ? "�" : "NPR " + Fmt.Money(today.Where(o => o.Status == OrderStatus.Billed).Sum(o => o.TotalValue)))</div></div>
-        <div class="stat"><div class="stat-label">Old pending</div><div class="stat-value">@(pending?.Count.ToString() ?? "�")</div></div>
+        <div class="stat"><div class="stat-label">Today's orders</div><div class="stat-value">@(today?.Count.ToString() ?? "–")</div></div>
+        <div class="stat"><div class="stat-label">Waiting to bill today</div><div class="stat-value">@(today?.Count(o => o.Status == OrderStatus.Pending).ToString() ?? "–")</div></div>
+        <div class="stat"><div class="stat-label">Billed today</div><div class="stat-value">@(today == null ? "–" : "NPR " + Fmt.Money(today.Where(o => o.Status == OrderStatus.Billed).Sum(o => o.TotalValue)))</div></div>
+        <div class="stat"><div class="stat-label">Old pending</div><div class="stat-value">@(pending?.Count.ToString() ?? "–")</div></div>
     </div>
 
     <div class="row" style="justify-content:space-between;align-items:flex-start">
         <div class="tabs">
-            <button class='@(tab == "today" ? "active" : "")' @onclick='() => { tab = "today"; cancelId = null; }'>
+            <button class='@(tab == "today" ? "active" : "")' @onclick='() => { tab = "today"; cancelId = null; billId = null; }'>
                 Today's Orders <span class="tab-count">@(today?.Count ?? 0)</span>
             </button>
-            <button class='@(tab == "pending" ? "active" : "")' @onclick='() => { tab = "pending"; cancelId = null; }'>
+            <button class='@(tab == "pending" ? "active" : "")' @onclick='() => { tab = "pending"; cancelId = null; billId = null; }'>
                 Old Pending Orders <span class="tab-count">@(pending?.Count ?? 0)</span>
             </button>
         </div>
@@ -48,7 +48,7 @@
     <Alert Kind="error" Message="@error" />
     @if (tab == "pending")
     {
-        <Alert Kind="info">Orders from earlier days that are not billed yet, including cancelled ones. Tick <b>Bill done</b> when the bill is made.</Alert>
+        <Alert Kind="info">Orders from earlier days that are not billed yet, including cancelled ones. Tap <b>Bill</b> when the bill is made.</Alert>
     }
 
     @if (Current == null)
@@ -68,12 +68,32 @@
         <p class="muted small">Showing @Filtered.Count() order(s) &middot; NPR @Fmt.Money(Filtered.Sum(o => o.TotalValue))</p>
         foreach (var o in Filtered)
         {
-            <div class="card order-card" @key="o.Id">
+            var editing = billId == o.Id;
+            <div class='card order-card @(editing ? "billing" : "")' @key="o.Id">
                 <div class="order-top">
                     <span class="order-no">@o.OrderNo</span>
                     <span class="badge @o.Status">@StatusLabel(o.Status)</span>
+                    @if (o.BillEdited)
+                    {
+                        <span class="badge badge-warning no-dot">Qty changed</span>
+                    }
                     <span class="order-time"><Icon Name="clock" Class="sm" /> @Fmt.Date(o.Date) @o.Time</span>
-                    <span class="order-total">NPR @Fmt.Money(o.TotalValue)</span>
+                    <span class="order-total">
+                        @if (editing && BillTotal(o) != o.TotalValue)
+                        {
+                            <s class="muted small">NPR @Fmt.Money(o.TotalValue)</s>
+                            <text> NPR @Fmt.Money(BillTotal(o))</text>
+                        }
+                        else if (o.BillEdited)
+                        {
+                            <s class="muted small">NPR @Fmt.Money(o.OrderedValue)</s>
+                            <text> NPR @Fmt.Money(o.TotalValue)</text>
+                        }
+                        else
+                        {
+                            <text>NPR @Fmt.Money(o.TotalValue)</text>
+                        }
+                    </span>
                 </div>
 
                 <div class="order-meta">
@@ -119,30 +139,89 @@
                         <tbody>
                             @foreach (var it in o.Items)
                             {
-                                <tr>
-                                    <td>
-                                        @it.ProductName
-                                        @if (!string.IsNullOrEmpty(it.SchemeName))
-                                        {
-                                            <div class="sub"><Icon Name="tag" Class="sm" /> @it.SchemeName</div>
-                                        }
-                                    </td>
-                                    <td class="num">
-                                        @Fmt.Qty(it.Qty) @it.UnitName
-                                        @if (it.FreeQty > 0)
-                                        {
-                                            <div class="sub free">+@Fmt.Qty(it.FreeQty) free</div>
-                                        }
-                                    </td>
-                                    <td class="num">@Fmt.Money(it.Rate)</td>
-                                    <td class="num">
-                                        @Fmt.Money(it.LineValue)
-                                        @if (it.Discount > 0)
-                                        {
-                                            <div class="sub">&minus;@Fmt.Money(it.Discount) disc.</div>
-                                        }
-                                    </td>
-                                </tr>
+                                if (editing)
+                                {
+                                    var q = QtyOf(it);
+                                    var calc = Preview(it, q);
+                                    <tr class='@(q != it.Qty ? "changed" : "")'>
+                                        <td>
+                                            @it.ProductName
+                                            @if (!string.IsNullOrEmpty(it.SchemeName))
+                                            {
+                                                <div class="sub"><Icon Name="tag" Class="sm" /> @it.SchemeName</div>
+                                            }
+                                            @if (!string.IsNullOrEmpty(it.SchemeName) && q > 0 && !calc.SchemeApplied)
+                                            {
+                                                <div class="sub warn">Below scheme minimum: no scheme</div>
+                                            }
+                                        </td>
+                                        <td class="num">
+                                            <div class="qty-stepper">
+                                                <button type="button" class="btn btn-sm btn-icon" title="Less" disabled="@(q == 0)" @onclick="() => Step(it, -1)">&minus;</button>
+                                                <input type="number" min="0" max="@Fmt.Qty(it.Qty)" step="any" inputmode="decimal"
+                                                       value="@Fmt.Qty(q)" @onchange="e => SetQty(it, e.Value)" />
+                                                <button type="button" class="btn btn-sm btn-icon" title="More" disabled="@(q >= it.Qty)" @onclick="() => Step(it, 1)">+</button>
+                                            </div>
+                                            <div class="sub">@it.UnitName · ordered @Fmt.Qty(it.Qty)</div>
+                                            @if (q == 0)
+                                            {
+                                                <div class="sub warn">Not supplied</div>
+                                            }
+                                            else if (calc.FreeQty > 0)
+                                            {
+                                                <div class="sub free">+@Fmt.Qty(calc.FreeQty) free</div>
+                                            }
+                                        </td>
+                                        <td class="num">@Fmt.Money(it.Rate)</td>
+                                        <td class="num">
+                                            @Fmt.Money(calc.LineValue)
+                                            @if (calc.Discount > 0)
+                                            {
+                                                <div class="sub">&minus;@Fmt.Money(calc.Discount) disc.</div>
+                                            }
+                                            @if (q != it.Qty)
+                                            {
+                                                <div class="sub"><s>@Fmt.Money(it.LineValue)</s></div>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                                else
+                                {
+                                    var reduced = it.OrderedQty != it.Qty;
+                                    <tr class='@(reduced ? "changed" : "")'>
+                                        <td>
+                                            @it.ProductName
+                                            @if (!string.IsNullOrEmpty(it.SchemeName))
+                                            {
+                                                <div class="sub"><Icon Name="tag" Class="sm" /> @it.SchemeName</div>
+                                            }
+                                        </td>
+                                        <td class="num">
+                                            @Fmt.Qty(it.Qty) @it.UnitName
+                                            @if (reduced)
+                                            {
+                                                <div class="sub warn">@(it.Qty == 0 ? "not supplied · " : "")ordered @Fmt.Qty(it.OrderedQty)</div>
+                                            }
+                                            @if (it.FreeQty > 0)
+                                            {
+                                                <div class="sub free">+@Fmt.Qty(it.FreeQty) free</div>
+                                            }
+                                        </td>
+                                        <td class="num">@Fmt.Money(it.Rate)</td>
+                                        <td class="num">
+                                            @Fmt.Money(it.LineValue)
+                                            @if (it.Discount > 0)
+                                            {
+                                                <div class="sub">&minus;@Fmt.Money(it.Discount) disc.</div>
+                                            }
+                                            @if (reduced)
+                                            {
+                                                <div class="sub"><s>@Fmt.Money(it.OrderedLineValue)</s></div>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
                             }
                         </tbody>
                     </table>
@@ -152,18 +231,72 @@
                 {
                     <div class="order-note">
                         <Alert Kind="error" Title="Cancelled" Class="compact">
-                            @o.CancelReason <span class="muted">� @o.CancelledByName, @o.CancelledAt</span>
+                            @o.CancelReason <span class="muted">— @o.CancelledByName, @o.CancelledAt</span>
                         </Alert>
                     </div>
                 }
                 @if (o.Status == OrderStatus.Billed)
                 {
                     <div class="order-note">
-                        <Alert Kind="success" Class="compact">Bill done by <b>@o.BilledByName</b> on @o.BilledAt</Alert>
+                        <Alert Kind="success" Class="compact">
+                            Bill done by <b>@o.BilledByName</b> on @o.BilledAt
+                            @if (o.BillEdited)
+                            {
+                                <div>Ordered NPR @Fmt.Money(o.OrderedValue) → billed NPR @Fmt.Money(o.TotalValue). Reason: @o.BillNote</div>
+                            }
+                        </Alert>
                     </div>
                 }
 
-                @if (cancelId == o.Id)
+                @if (editing)
+                {
+                    var changed = IsChanged(o);
+                    <div class="bill-box mt-1">
+                        <div class="report-meta">
+                            <div class="meta-chip"><span>Ordered</span><b>NPR @Fmt.Money(o.TotalValue)</b></div>
+                            <div class="meta-chip highlight"><span>Bill</span><b>NPR @Fmt.Money(BillTotal(o))</b></div>
+                            @if (changed)
+                            {
+                                <div class="meta-chip"><span>Less</span><b>NPR @Fmt.Money(o.TotalValue - BillTotal(o))</b></div>
+                            }
+                        </div>
+                        @if (changed)
+                        {
+                            <label class="field mt-1">
+                                <span class="field-label req">Reason for changing quantities</span>
+                                <textarea maxlength="200" rows="2" @bind="billNote" @bind:event="oninput" placeholder="e.g. Short stock, product not available"></textarea>
+                                <span class="hint">Shown with the bill and in the reports.</span>
+                            </label>
+                        }
+                        else
+                        {
+                            <p class="muted small mt-1 mb-0">Use − / + to lower a quantity if the full order cannot be supplied.</p>
+                        }
+                        @if (AllZero(o))
+                        {
+                            <Alert Kind="warning" Class="compact mt-1 mb-0">All quantities are 0. Cancel the order instead.</Alert>
+                        }
+                        <div class="actions mt-1">
+                            <button class="btn btn-success" disabled="@(!CanConfirmBill(o))" @onclick="() => BillAsync(o)">
+                                @if (busyId == o.Id)
+                                {
+                                    <span class="spinner"></span>
+                                }
+                                else
+                                {
+                                    <Icon Name="check" />
+                                }
+                                <span>Confirm bill · NPR @Fmt.Money(BillTotal(o))</span>
+                            </button>
+                            @if (changed)
+                            {
+                                <button class="btn" disabled="@(busyId == o.Id)" @onclick="() => StartBill(o)"><Icon Name="undo" Class="sm" /> Reset</button>
+                            }
+                            <button class="btn" disabled="@(busyId == o.Id)" @onclick="() => { billId = null; }">Back</button>
+                        </div>
+                    </div>
+                }
+                else if (cancelId == o.Id)
                 {
                     <div class="cancel-box mt-1">
                         <label class="field">
@@ -190,16 +323,9 @@
                 else if (o.Status != OrderStatus.Billed)
                 {
                     <div class="order-actions mt-1">
-                        <button class="btn btn-success" disabled="@(busyId == o.Id)" @onclick="() => BillAsync(o)">
-                            @if (busyId == o.Id)
-                            {
-                                <span class="spinner"></span>
-                            }
-                            else
-                            {
-                                <Icon Name="check" />
-                            }
-                            <span>Bill done</span>
+                        <button class="btn btn-success" disabled="@(busyId == o.Id)" @onclick="() => StartBill(o)">
+                            <Icon Name="check" />
+                            <span>Bill</span>
                         </button>
                         @if (o.Status == OrderStatus.Pending)
                         {
@@ -222,6 +348,11 @@
     private string? busyId;
     private string? cancelId;
     private string cancelReason = "";
+
+    // Billing with edited quantities: the order being billed and the quantity per line (ItemId -> qty).
+    private string? billId;
+    private Dictionary<string, decimal> billQty = new();
+    private string billNote = "";
 
     private bool CanConfirmCancel(OrderView o) => busyId != o.Id && cancelReason.Trim().Length >= 3;
 
@@ -276,19 +407,87 @@
         }
     }
 
+    // ------------------------------------------------------------------ Bill (with − / + per line)
+
+    private void StartBill(OrderView o)
+    {
+        cancelId = null;
+        billId = o.Id;
+        billQty = o.Items.ToDictionary(i => i.ItemId, i => i.Qty);
+        billNote = "";
+    }
+
+    private decimal QtyOf(OrderItemView it) => billQty.TryGetValue(it.ItemId, out var q) ? q : it.Qty;
+
+    private void Step(OrderItemView it, int delta) => Set(it, QtyOf(it) + delta);
+
+    private void SetQty(OrderItemView it, object? value)
+    {
+        var text = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
+        if (!decimal.TryParse(text, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var q)) q = QtyOf(it);
+        Set(it, q);
+    }
+
+    /// <summary>Keeps a quantity between 0 and what was ordered.</summary>
+    private void Set(OrderItemView it, decimal q)
+    {
+        q = Math.Round(q, 3);
+        if (0 > q) q = 0;
+        if (q > it.Qty) q = it.Qty;
+        billQty[it.ItemId] = q;
+    }
+
+    /// <summary>Line value for a quantity, priced like the server does (same rate, unit and scheme rules).</summary>
+    private static LineCalc Preview(OrderItemView it, decimal qty)
+    {
+        if (qty == it.Qty) return new LineCalc(0, it.Rate, 0, it.Discount, it.FreeQty, it.LineValue, !string.IsNullOrEmpty(it.SchemeId));
+        if (qty == 0) return new LineCalc(0, it.Rate, 0, 0, 0, 0, false);
+
+        var product = new Product { Id = "p", ConvFactor = it.Unit == UnitKinds.Second ? it.ConvFactor : 1, RetailerRate = it.Rate };
+        Scheme? scheme = string.IsNullOrEmpty(it.SchemeId) || string.IsNullOrEmpty(it.SchemeType)
+            ? null
+            : new Scheme
+            {
+                ProductId = "p",
+                Type = it.SchemeType,
+                Value = it.SchemeValue,
+                MinQty = it.SchemeMinQty,
+                StartDate = DateOnly.MinValue,
+                EndDate = DateOnly.MaxValue,
+                IsActive = true
+            };
+        return Pricing.Calculate(product, qty, it.Unit, scheme, Fmt.Today());
+    }
+
+    private decimal BillTotal(OrderView o) => o.Items.Count == 0 ? o.TotalValue : o.Items.Sum(it => Preview(it, QtyOf(it)).LineValue);
+
+    private bool IsChanged(OrderView o) => o.Items.Any(it => QtyOf(it) != it.Qty);
+
+    private bool AllZero(OrderView o) => o.Items.Count > 0 && o.Items.All(it => QtyOf(it) == 0);
+
+    private bool CanConfirmBill(OrderView o) =>
+        busyId != o.Id && !AllZero(o) && (!IsChanged(o) || billNote.Trim().Length >= 3);
+
     private async Task BillAsync(OrderView o)
     {
-        var ok = await Confirm.AskAsync($"Mark {o.OrderNo} as Bill done?",
-            $"{o.PartyName} � NPR {Fmt.Money(o.TotalValue)}. A billed order counts as a sale and cannot be cancelled.",
-            "Yes, bill done");
-        if (!ok) return;
+        if (!CanConfirmBill(o)) return;
+        var req = new BillOrderRequest
+        {
+            Lines = o.Items.Where(it => QtyOf(it) != it.Qty)
+                .Select(it => new BillLineRequest { ItemId = it.ItemId, Qty = QtyOf(it) }).ToList(),
+            Note = billNote.Trim()
+        };
 
         busyId = o.Id;
         try
         {
-            var updated = await Api.PostAsync<OrderView>($"api/billing/{Uri.EscapeDataString(o.Id)}/bill", new { });
+            var updated = await Api.PostAsync<OrderView>($"api/billing/{Uri.EscapeDataString(o.Id)}/bill", req);
             Replace(updated);
-            Toast.Success($"{updated.OrderNo} for {updated.PartyName} is marked Bill done.", "Billed");
+            billId = null;
+            Toast.Success(updated.BillEdited
+                    ? $"{updated.OrderNo} billed for NPR {Fmt.Money(updated.TotalValue)} (ordered NPR {Fmt.Money(updated.OrderedValue)})."
+                    : $"{updated.OrderNo} for {updated.PartyName} is billed.",
+                "Billed");
         }
         catch (ApiException ex)
         {
@@ -302,6 +501,7 @@
 
     private void StartCancel(OrderView o)
     {
+        billId = null;
         cancelId = o.Id;
         cancelReason = "";
     }

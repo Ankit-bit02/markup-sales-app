@@ -166,6 +166,9 @@ public sealed class ReportService
                 {
                     m.Products.TryGetValue(it.ProductId, out var p);
                     var qty = $"{Qty(it.Qty)} {m.UnitName(p, it.Unit)}" + (it.FreeQty > 0 ? $" (+{Qty(it.FreeQty)} free)" : "");
+                    // Billed with a lower quantity: show what was ordered too.
+                    if (it.OrderedQty > 0 && it.OrderedQty != it.Qty)
+                        qty += it.Qty == 0 ? $" (ordered {Qty(it.OrderedQty)}, not supplied)" : $" (ordered {Qty(it.OrderedQty)})";
                     var r = Start();
                     r.AddRange(new[] { p?.Name ?? "", qty, Money(it.LineValue), m.SchemeName(it.SchemeId), "Yes", "" });
                     t.Rows.Add(r);
@@ -336,7 +339,7 @@ public sealed class ReportService
             {
                 OrderStatus.Cancelled => o.CancelReason,
                 OrderStatus.Pending => "Not billed yet",
-                _ => ""
+                _ => o.BillEdited ? $"Ordered {Money(o.OrderedValue)}, billed less: {o.BillNote}" : ""
             };
 
             if (view == TargetViews.Overall)

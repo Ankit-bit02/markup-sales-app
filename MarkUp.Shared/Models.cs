@@ -407,6 +407,10 @@ public class Order : IEntity
     public string DeliveryTripId { get; set; } = "";
     public double DeliveryLat { get; set; }
     public double DeliveryLng { get; set; }
+    // Billing with edited quantities. TotalValue becomes the billed value; the ordered value is kept here.
+    public decimal OrderedValue { get; set; }
+    public bool BillEdited { get; set; }
+    public string BillNote { get; set; } = "";
 }
 
 public class OrderItem : IEntity
@@ -423,4 +427,9 @@ public class OrderItem : IEntity
     public decimal Discount { get; set; }
     public decimal FreeQty { get; set; }
     public decimal LineValue { get; set; }
+    // Set at billing: what was ordered. Qty, BaseQty, Discount, FreeQty and LineValue then hold the billed figures.
+    // 0 on orders not billed yet (and on orders billed before this feature): ordered = billed.
+    public decimal OrderedQty { get; set; }
+    public decimal OrderedFreeQty { get; set; }
+    public decimal OrderedLineValue { get; set; }
 }

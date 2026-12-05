@@ -226,6 +226,7 @@ public class VisitResult
 
 public class OrderItemView
 {
+    public string ItemId { get; set; } = "";
     public string ProductCode { get; set; } = "";
     public string ProductName { get; set; } = "";
     public decimal Qty { get; set; }
@@ -235,6 +236,18 @@ public class OrderItemView
     public decimal FreeQty { get; set; }
     public decimal LineValue { get; set; }
     public string SchemeName { get; set; } = "";
+    /// <summary>What the salesperson ordered (same as Qty/LineValue unless the bill was edited).</summary>
+    public decimal OrderedQty { get; set; }
+    public decimal OrderedFreeQty { get; set; }
+    public decimal OrderedLineValue { get; set; }
+
+    // For the live preview while billing staff change quantities (the server recalculates on save).
+    public string Unit { get; set; } = UnitKinds.Unit;
+    public decimal ConvFactor { get; set; } = 1;
+    public string SchemeId { get; set; } = "";
+    public string SchemeType { get; set; } = "";
+    public decimal SchemeValue { get; set; }
+    public decimal SchemeMinQty { get; set; }
 }
 
 public class OrderView
@@ -252,6 +265,10 @@ public class OrderView
     public string BeatName { get; set; } = "";
     public string DealerName { get; set; } = "";
     public decimal TotalValue { get; set; }
+    /// <summary>Value as ordered; differs from TotalValue when billing changed quantities.</summary>
+    public decimal OrderedValue { get; set; }
+    public bool BillEdited { get; set; }
+    public string BillNote { get; set; } = "";
     public string CancelReason { get; set; } = "";
     public string BilledByName { get; set; } = "";
     public string BilledAt { get; set; } = "";
@@ -261,6 +278,27 @@ public class OrderView
     public double Lng { get; set; }
     public string LocationName { get; set; } = "";
     public List<OrderItemView> Items { get; set; } = new();
+}
+
+
+public class BillLineRequest
+{
+    [Required, StringLength(64)]
+    public string ItemId { get; set; } = "";
+
+    /// <summary>Quantity to bill, in the same unit as ordered. 0 = not supplied.</summary>
+    [Range(0, 1_000_000)]
+    public decimal Qty { get; set; }
+}
+
+public class BillOrderRequest
+{
+    /// <summary>Lines to change. Lines not listed are billed as ordered.</summary>
+    public List<BillLineRequest> Lines { get; set; } = new();
+
+    /// <summary>Required when any quantity was changed (e.g. "Short stock").</summary>
+    [StringLength(200)]
+    public string Note { get; set; } = "";
 }
 
 public class CancelOrderRequest

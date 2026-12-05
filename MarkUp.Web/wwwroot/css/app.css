@@ -1898,6 +1898,45 @@ table.table {
     border-top: 1px solid var(--danger-border);
 }
 
+
+.bill-box {
+    padding: 14px 18px;
+    background: var(--success-bg);
+    border-top: 1px solid var(--success-border);
+}
+
+.order-card.billing {
+    box-shadow: 0 0 0 2px var(--success-border);
+}
+
+.order-items tr.changed td {
+    background: var(--warning-bg);
+}
+
+.order-items .sub.warn {
+    color: var(--warning);
+    font-weight: 600;
+}
+
+.qty-stepper {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+    .qty-stepper input {
+        width: 84px;
+        text-align: right;
+        padding: 5px 8px;
+        min-height: 32px;
+    }
+
+    .qty-stepper .btn-icon {
+        font-size: 1.1rem;
+        font-weight: 700;
+        line-height: 1;
+    }
+
 /* ---------------------------------------------------------------- Reports */
 .report-meta {
     display: flex;
