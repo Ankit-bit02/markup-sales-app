@@ -314,7 +314,6 @@
         if (all.length) fit(m, all);
     };
 
-
     function shortPlate(n) {
         var parts = String(n || "").trim().split(/\s+/);
         var last = parts[parts.length - 1] || "?";
@@ -395,12 +394,29 @@
         if (all.length) fit(m, all);
     };
 
+    // ------------------------------------------------------------------ Sidebar menu
+    // Handled here in the browser (not through Blazor) so the buttons always respond.
+    // Buttons use data-menu="open" / data-menu="close".
+    //   Phone/tablet: the menu slides in over the page; X, the dark backdrop or tapping a link closes it.
+    //   Desktop: the menu is always shown; X hides it and the ☰ button at the top left brings it back
+    //            (the choice is remembered on this computer).
+    var desktopQuery = window.matchMedia("(min-width: 961px)");
+    var collapsedKey = "mk_sidebar_collapsed";
 
+    function setCollapsed(collapsed) {
+        document.documentElement.classList.toggle("sidebar-collapsed", collapsed);
+        try { window.localStorage.setItem(collapsedKey, collapsed ? "1" : "0"); } catch (e) { /* ignore */ }
+    }
+    // Desktop starts with the menu hidden (☰ at the top left), unless this computer chose to keep it open.
+    var keepOpen = false;
+    try { keepOpen = window.localStorage.getItem(collapsedKey) === "0"; } catch (e) { /* ignore */ }
+    if (!keepOpen) document.documentElement.classList.add("sidebar-collapsed");
 
-    // ------------------------------------------------------------------ Phone menu (sidebar)
-    // Opened and closed here in the browser (not through Blazor) so the buttons always respond.
-    // Buttons use data-menu="open" / data-menu="close"; tapping a link in the menu also closes it.
     window.markup.menu = function (open) {
+        if (desktopQuery.matches) {
+            setCollapsed(!open);
+            return;
+        }
         var shell = document.querySelector(".shell");
         if (shell) shell.classList.toggle("menu-open", !!open);
     };
@@ -409,7 +425,9 @@
         var t = e.target;
         if (!t || !t.closest) return;
         if (t.closest('[data-menu="open"]')) { window.markup.menu(true); return; }
-        if (t.closest('[data-menu="close"]') || t.closest(".sidebar a")) window.markup.menu(false);
+        if (t.closest('[data-menu="close"]')) { window.markup.menu(false); return; }
+        // Phone: choosing a page in the menu closes the menu.
+        if (!desktopQuery.matches && t.closest(".sidebar a")) window.markup.menu(false);
     });
 
     if ("serviceWorker" in navigator) {

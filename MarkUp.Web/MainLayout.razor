@@ -20,7 +20,7 @@
                     <b>MARK_UP</b>
                     <small>Sales &amp; Billing</small>
                 </div>
-                <button type="button" class="btn btn-ghost btn-icon sidebar-close" aria-label="Close menu" data-menu="close"><Icon Name="x" /></button>
+                <button type="button" class="btn btn-ghost btn-icon sidebar-close" aria-label="Hide menu" title="Hide menu" data-menu="close"><Icon Name="x" /></button>
             </div>
 
             @* Status shown in the sidebar on desktop (the top bar is hidden there). *@
@@ -103,6 +103,9 @@
         </aside>
 
         <div class="backdrop" data-menu="close"></div>
+
+        @* Desktop: shown only while the menu is hidden, to bring it back. *@
+        <button type="button" class="btn btn-icon sidebar-open-btn" aria-label="Show menu" title="Show menu" data-menu="open"><Icon Name="menu" /></button>
 
         <div class="main">
             @* Mobile only (hidden on desktop by CSS): menu button, status and profile picture. *@

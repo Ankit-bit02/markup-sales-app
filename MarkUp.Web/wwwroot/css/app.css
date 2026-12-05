@@ -1,5 +1,5 @@
-/* =====================================================================
-   MARK_UP Sales � application theme
+﻿/* =====================================================================
+   MARK_UP Sales — application theme
    ===================================================================== */
 :root {
     --primary: #1d4ed8;
@@ -231,12 +231,54 @@ p {
         font-weight: 400;
     }
 
-.sidebar-close {
-    display: none;
+.sidebar .sidebar-close {
     margin-left: auto;
     color: #fff;
     position: relative;
     z-index: 2;
+}
+
+/* Desktop: the X hides the menu; a ☰ button at the top left brings it back (remembered on this computer). */
+.sidebar-open-btn {
+    display: none !important;
+}
+
+@media (min-width: 961px) {
+    .sidebar {
+        transition: transform .22s ease;
+    }
+
+    .main {
+        transition: margin-left .22s ease;
+    }
+
+    html.sidebar-collapsed .sidebar {
+        transform: translateX(-100%);
+    }
+
+    html.sidebar-collapsed .main {
+        margin-left: 0;
+    }
+
+    html.sidebar-collapsed .sidebar-open-btn {
+        display: inline-flex !important;
+        position: fixed;
+        top: 14px;
+        left: 14px;
+        z-index: 45;
+        background: var(--sidebar);
+        color: #fff;
+        border-color: var(--sidebar);
+        box-shadow: var(--shadow);
+    }
+
+        html.sidebar-collapsed .sidebar-open-btn:hover {
+            background: var(--sidebar-hover);
+        }
+
+    html.sidebar-collapsed .content {
+        padding-left: 76px;
+    }
 }
 
 .sidebar-status {
@@ -430,10 +472,6 @@ p {
 
     .shell.menu-open .backdrop {
         display: block;
-    }
-
-    .sidebar-close {
-        display: inline-flex;
     }
 
     .main {
@@ -791,7 +829,7 @@ ul.validation-errors {
     }
 
         ul.validation-errors li::before {
-            content: "� ";
+            content: "• ";
         }
 
 /* ---------------------------------------------------------------- Buttons */
